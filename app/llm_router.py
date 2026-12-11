@@ -21,6 +21,7 @@ PRIMARY_MODEL_DEFAULT = "claude-sonnet-5-gama"
 OLLAMA_URL_DEFAULT = "http://localhost:11434"
 OLLAMA_MODEL_DEFAULT = "llama3.1:8b"
 DEFAULT_TIMEOUT_S = 30.0
+OLLAMA_TIMEOUT_DEFAULT_S = 180.0  # local 8B models on CPU need ~100 s for a full SAR narrative
 
 
 class LLMRouterError(RuntimeError):
@@ -44,6 +45,7 @@ class LLMRouter:
         http_client: httpx.Client | None = None,
         env: Mapping[str, str] | None = None,
         timeout: float = DEFAULT_TIMEOUT_S,
+        ollama_timeout: float | None = None,
     ) -> None:
         load_dotenv()
         env = os.environ if env is None else env
@@ -51,6 +53,11 @@ class LLMRouter:
         self.claude_model = env.get("ANTHROPIC_MODEL") or PRIMARY_MODEL_DEFAULT
         self.ollama_url = (env.get("OLLAMA_BASE_URL") or OLLAMA_URL_DEFAULT).rstrip("/")
         self.ollama_model = env.get("OLLAMA_MODEL") or OLLAMA_MODEL_DEFAULT
+        self.ollama_timeout = (
+            ollama_timeout
+            if ollama_timeout is not None
+            else float(env.get("OLLAMA_TIMEOUT_S") or OLLAMA_TIMEOUT_DEFAULT_S)
+        )
 
         # Host only (e.g. https://llmproxy.example.com); the SDK appends /v1/messages.
         self.claude_base_url = (env.get("ANTHROPIC_BASE_URL") or "").rstrip("/") or None
@@ -68,7 +75,7 @@ class LLMRouter:
         else:
             self._anthropic = None  # no key: Claude is unavailable, so fall back
 
-        self._http = http_client or httpx.Client(timeout=timeout)
+        self._http = http_client or httpx.Client(timeout=self.ollama_timeout)
 
     def chat(
         self,

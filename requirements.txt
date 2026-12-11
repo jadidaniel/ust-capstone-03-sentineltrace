@@ -6,3 +6,7 @@ streamlit
 duckdb
 pytest
 python-dotenv
+opentelemetry-api
+opentelemetry-sdk
+jsonschema
+langgraph

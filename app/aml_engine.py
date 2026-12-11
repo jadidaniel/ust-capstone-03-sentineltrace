@@ -8,7 +8,8 @@ and card-number exposure in free-text memos. Raw memos never leave this module:
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import os
 from datetime import date
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -38,10 +39,23 @@ class Finding:
     severity: str  # low | medium | high
 
 
+@dataclass(frozen=True)
+class ScreeningHit:
+    """One counterparty that matched a sanctions/PEP entry, with its similarity score."""
+
+    account_id: str
+    txn_id: str
+    counterparty: str  # masked
+    entity_name: str  # public mock-list entry
+    score: float  # 1.0 = exact (case-insensitive), otherwise SequenceMatcher ratio
+    match_type: str  # exact | near
+
+
 @dataclass
 class AMLReport:
     findings: list[Finding]
     transactions: list[dict]  # masked copies only
+    screening_hits: list[ScreeningHit] = field(default_factory=list)
 
 
 def mask_sensitive(text: str) -> str:
@@ -123,23 +137,50 @@ def detect_velocity(con: duckdb.DuckDBPyConnection) -> list[Finding]:
     ]
 
 
-def screen_sanctions(con: duckdb.DuckDBPyConnection) -> list[Finding]:
+def resolve_threshold(threshold: float | None = None) -> float:
+    """Explicit value, else SANCTIONS_MATCH_THRESHOLD, else the default. Must be in (0, 1]."""
+    value = threshold if threshold is not None else float(os.getenv("SANCTIONS_MATCH_THRESHOLD") or NEAR_MATCH_RATIO)
+    if not 0 < value <= 1:
+        raise ValueError("sanctions match threshold must be in (0, 1]")
+    return value
+
+
+def screen_hits(con: duckdb.DuckDBPyConnection, threshold: float | None = None) -> list[ScreeningHit]:
+    """Best-scoring sanctions entry for every counterparty at or above ``threshold`` (FR-03)."""
+    threshold = resolve_threshold(threshold)
     counterparties = con.execute("SELECT account_id, txn_id, counterparty FROM txns").fetchall()
     entries = con.execute("SELECT entity_name FROM sanctions").fetchall()
-    names = [name.strip().casefold() for (name,) in entries]
+    names = [(name, name.strip().casefold()) for (name,) in entries]
 
-    hits: dict[tuple[str, str], list[str]] = defaultdict(list)  # (account, typology) -> txn ids
+    hits: list[ScreeningHit] = []
     for account, txn_id, counterparty in counterparties:
         key = (counterparty or "").strip().casefold()
         if not key:
             continue
-        for name in names:
-            if key == name:
-                hits[(account, "sanctions_match")].append(txn_id)
-                break
-            if SequenceMatcher(None, key, name).ratio() >= NEAR_MATCH_RATIO:
-                hits[(account, "sanctions_near_match")].append(txn_id)
-                break
+        best_name, best_score = "", 0.0
+        for display, folded in names:
+            score = 1.0 if key == folded else SequenceMatcher(None, key, folded).ratio()
+            if score > best_score:
+                best_name, best_score = display, score
+        if best_name and best_score >= threshold:
+            hits.append(
+                ScreeningHit(
+                    account_id=account,
+                    txn_id=txn_id,
+                    counterparty=mask_sensitive(counterparty),
+                    entity_name=best_name,
+                    score=round(best_score, 4),
+                    match_type="exact" if best_score == 1.0 else "near",
+                )
+            )
+    return hits
+
+
+def hits_to_findings(hits: list[ScreeningHit]) -> list[Finding]:
+    grouped: dict[tuple[str, str], list[str]] = defaultdict(list)  # (account, typology) -> txn ids
+    for hit in hits:
+        typology = "sanctions_match" if hit.match_type == "exact" else "sanctions_near_match"
+        grouped[(hit.account_id, typology)].append(hit.txn_id)
 
     severity = {"sanctions_match": "high", "sanctions_near_match": "medium"}
     return [
@@ -150,8 +191,12 @@ def screen_sanctions(con: duckdb.DuckDBPyConnection) -> list[Finding]:
             summary=f"{len(ids)} counterparty name(s) {'match' if typology == 'sanctions_match' else 'closely resemble'} a sanctions/PEP list entry",
             severity=severity[typology],
         )
-        for (account, typology), ids in hits.items()
+        for (account, typology), ids in grouped.items()
     ]
+
+
+def screen_sanctions(con: duckdb.DuckDBPyConnection, threshold: float | None = None) -> list[Finding]:
+    return hits_to_findings(screen_hits(con, threshold))
 
 
 def detect_card_exposure(rows: list[dict]) -> list[Finding]:
@@ -172,25 +217,25 @@ def detect_card_exposure(rows: list[dict]) -> list[Finding]:
     ]
 
 
-def analyze(txn_path: str | Path = TXN_CSV, sanctions_path: str | Path = SANCTIONS_CSV) -> AMLReport:
+def _load_ledger(txn_path: str | Path, sanctions_path: str | Path | None = None) -> duckdb.DuckDBPyConnection:
     con = duckdb.connect(":memory:")
-    try:
-        con.execute("CREATE TABLE txns AS SELECT * FROM read_csv(?, header=true)", [str(txn_path)])
+    con.execute("CREATE TABLE txns AS SELECT * FROM read_csv(?, header=true)", [str(txn_path)])
+    if sanctions_path is not None:
         con.execute("CREATE TABLE sanctions AS SELECT * FROM read_csv(?, header=true)", [str(sanctions_path)])
+    return con
 
+
+def analyze_transactions(txn_path: str | Path = TXN_CSV) -> AMLReport:
+    """Structuring, velocity and card-exposure findings plus masked transactions (FR-01, FR-02)."""
+    con = _load_ledger(txn_path)
+    try:
         cursor = con.execute(
             "SELECT txn_id, CAST(date AS VARCHAR) AS date, account_id, counterparty, "
             "txn_type, amount_usd, channel, memo FROM txns ORDER BY txn_id"
         )
         columns = [c[0] for c in cursor.description]
         raw = [dict(zip(columns, row)) for row in cursor.fetchall()]
-
-        findings = (
-            detect_structuring(con)
-            + detect_velocity(con)
-            + screen_sanctions(con)
-            + detect_card_exposure(raw)
-        )
+        findings = detect_structuring(con) + detect_velocity(con) + detect_card_exposure(raw)
     finally:
         con.close()
 
@@ -199,3 +244,30 @@ def analyze(txn_path: str | Path = TXN_CSV, sanctions_path: str | Path = SANCTIO
         for row in raw
     ]
     return AMLReport(findings=findings, transactions=masked)
+
+
+def screen_counterparties(
+    txn_path: str | Path = TXN_CSV,
+    sanctions_path: str | Path = SANCTIONS_CSV,
+    threshold: float | None = None,
+) -> list[ScreeningHit]:
+    """Scored sanctions/PEP hits for every counterparty (FR-03)."""
+    con = _load_ledger(txn_path, sanctions_path)
+    try:
+        return screen_hits(con, threshold)
+    finally:
+        con.close()
+
+
+def analyze(
+    txn_path: str | Path = TXN_CSV,
+    sanctions_path: str | Path = SANCTIONS_CSV,
+    threshold: float | None = None,
+) -> AMLReport:
+    report = analyze_transactions(txn_path)
+    hits = screen_counterparties(txn_path, sanctions_path, threshold)
+    return AMLReport(
+        findings=report.findings + hits_to_findings(hits),
+        transactions=report.transactions,
+        screening_hits=hits,
+    )

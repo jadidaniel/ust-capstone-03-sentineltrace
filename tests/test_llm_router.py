@@ -59,6 +59,18 @@ def test_claude_client_uses_configured_proxy_base_url():
     assert str(router._anthropic.base_url).rstrip("/") == "https://proxy.test"
 
 
+def test_ollama_gets_a_longer_timeout_than_claude():
+    router = LLMRouter(env={**ENV, "ANTHROPIC_API_KEY": "test-key"})
+    assert router.ollama_timeout == 180.0
+    assert router._http.timeout.read == 180.0
+    assert router._anthropic.timeout == 30.0
+
+
+def test_ollama_timeout_is_configurable_by_env_and_argument():
+    assert LLMRouter(env={**ENV, "OLLAMA_TIMEOUT_S": "45"}).ollama_timeout == 45.0
+    assert LLMRouter(env=ENV, ollama_timeout=7).ollama_timeout == 7.0
+
+
 def test_raises_when_both_providers_fail():
     router = LLMRouter(
         anthropic_client=_FakeClaude(error=ConnectionError("net")),

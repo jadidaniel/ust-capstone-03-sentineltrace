@@ -68,7 +68,10 @@ def test_narrative_without_citations_is_rejected(report, tmp_path):
 
 
 def test_card_numbers_never_reach_the_llm(report, tmp_path):
-    narrative = "Who: account ACC-1177. What: card data in memos of T011 and T013. Why: data handling issue."
+    narrative = (
+        "Who: account ACC-1177. What: card data in memos of T011 and T013. "
+        "When: on the dates of T011 and T013. Where: free-text memo fields. Why: data handling issue."
+    )
     assistant, router = make_assistant(report, tmp_path, text=narrative)
     assistant.draft("ACC-1177", ANALYST)
     sent = " ".join(router.sent)
@@ -125,3 +128,41 @@ def test_rejected_draft_cannot_be_exported(report, tmp_path):
     assert draft.status == "rejected"
     with pytest.raises(SARError):
         assistant.export(draft)
+
+
+def test_fabricated_amount_is_rejected(report, tmp_path):
+    assistant, _ = make_assistant(report, tmp_path, text=NARRATIVE_9042.replace("39200.00", "$41,500.00"))
+    with pytest.raises(SARError, match="amount"):
+        assistant.draft("ACC-9042", ANALYST)
+
+
+def test_grounded_amounts_with_dollar_formatting_pass(report, tmp_path):
+    text = NARRATIVE_9042.replace("9800.00", "$9,800.00").replace("39200.00", "$39,200.00")
+    assistant, _ = make_assistant(report, tmp_path, text=text)
+    assert assistant.draft("ACC-9042", ANALYST).status == "pending_officer_approval"
+
+
+def test_narrative_missing_a_w_section_is_rejected(report, tmp_path):
+    text = NARRATIVE_9042.replace("Where: branch and ATM. ", "")
+    assistant, _ = make_assistant(report, tmp_path, text=text)
+    with pytest.raises(SARError, match="missing 5W section.*where"):
+        assistant.draft("ACC-9042", ANALYST)
+
+
+def test_draft_carries_sections_case_id_and_hitl_flag(report, tmp_path):
+    assistant, _ = make_assistant(report, tmp_path)
+    draft = assistant.draft("ACC-9042", ANALYST, case_id="case-42")
+    assert draft.case_id == "case-42"
+    assert set(draft.sections) == {"who", "what", "when", "where", "why"}
+    assert draft.sections["when"] == "2026-11-02 to 2026-11-05."
+    assert draft.requires_compliance_hitl is True
+
+
+def test_reporting_threshold_may_be_quoted_but_other_figures_may_not(report, tmp_path):
+    quoted = NARRATIVE_9042.replace("Why: the", "Why: just under the $10,000 reporting threshold; the")
+    assistant, _ = make_assistant(report, tmp_path, text=quoted)
+    assert assistant.draft("ACC-9042", ANALYST).status == "pending_officer_approval"
+    other = NARRATIVE_9042.replace("Why: the", "Why: just under the $12,000 threshold; the")
+    assistant, _ = make_assistant(report, tmp_path, text=other)
+    with pytest.raises(SARError, match="amount"):
+        assistant.draft("ACC-9042", ANALYST)
