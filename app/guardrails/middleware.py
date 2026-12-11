@@ -21,6 +21,7 @@ import re
 import secrets
 import threading
 import time
+import unicodedata
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -53,13 +54,23 @@ EGRESS_ALLOWLIST = frozenset({"api.anthropic.com", "localhost", "127.0.0.1"})
 # --------------------------------------------------------------------------- patterns
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 PHONE_RE = re.compile(r"(?<!\d)(?:\+\d{1,3}[\s-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?!\d)")
-CARD_RE = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")  # candidates, Luhn-checked
-GOV_ID_RES = (
-    ("SSN", re.compile(r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)")),
-    ("AADHAAR", re.compile(r"(?<!\d)\d{4}[ -]?\d{4}[ -]?\d{4}(?!\d)")),
+_SEP = r"[ \t.\-]"  # separators tolerated between digit groups (after NFKC normalisation)
+CARD_RE = re.compile(rf"(?<!\d)(?:\d{_SEP}{{0,2}}){{12,18}}\d(?!\d)")  # candidates, Luhn-checked
+# 12 digits, first digit 2-9, not part of a longer digit run; Verhoeff-checked before masking.
+AADHAAR_RE = re.compile(
+    rf"(?<!\d)(?<!\d{_SEP})[2-9]\d{{3}}{_SEP}{{0,2}}\d{{4}}{_SEP}{{0,2}}\d{{4}}(?!\d)(?!{_SEP}\d)"
+)
+# IBAN candidates (15-34 chars); mod-97 checked, with trailing words trimmed off on failure.
+IBAN_RE = re.compile(
+    r"(?<![A-Za-z0-9])[A-Za-z]{2}\d{2}(?:[ \-]?[A-Za-z0-9]{4}){2,7}(?:[ \-]?[A-Za-z0-9]{1,3})?"
+    r"(?![A-Za-z0-9])"
+)
+GOV_ID_RES = (  # format-only IDs (SSN has no checksum)
+    ("SSN", re.compile(r"(?<!\d)\d{3}[ .\-]\d{2}[ .\-]\d{4}(?!\d)")),
     ("PAN", re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")),
     ("PASSPORT", re.compile(r"\b[A-Z]\d{7}\b")),
 )
+_ZERO_WIDTH = dict.fromkeys(map(ord, "​‌‍⁠﻿­"))
 SECRET_RES = (
     re.compile(r"sk-[A-Za-z0-9_-]{16,}"),
     re.compile(r"AKIA[0-9A-Z]{16}"),
@@ -235,8 +246,64 @@ def luhn_ok(candidate: str) -> bool:
     return total % 10 == 0
 
 
+_VERHOEFF_D = (
+    (0, 1, 2, 3, 4, 5, 6, 7, 8, 9), (1, 2, 3, 4, 0, 6, 7, 8, 9, 5),
+    (2, 3, 4, 0, 1, 7, 8, 9, 5, 6), (3, 4, 0, 1, 2, 8, 9, 5, 6, 7),
+    (4, 0, 1, 2, 3, 9, 5, 6, 7, 8), (5, 9, 8, 7, 6, 0, 4, 3, 2, 1),
+    (6, 5, 9, 8, 7, 1, 0, 4, 3, 2), (7, 6, 5, 9, 8, 2, 1, 0, 4, 3),
+    (8, 7, 6, 5, 9, 3, 2, 1, 0, 4), (9, 8, 7, 6, 5, 4, 3, 2, 1, 0),
+)
+_VERHOEFF_P = (
+    (0, 1, 2, 3, 4, 5, 6, 7, 8, 9), (1, 5, 7, 6, 2, 8, 3, 0, 9, 4),
+    (5, 8, 0, 3, 7, 9, 6, 1, 4, 2), (8, 9, 1, 6, 0, 4, 3, 5, 2, 7),
+    (9, 4, 5, 3, 1, 2, 6, 8, 7, 0), (4, 2, 8, 6, 5, 7, 3, 9, 0, 1),
+    (2, 7, 9, 3, 8, 0, 6, 4, 1, 5), (7, 0, 4, 6, 9, 1, 3, 2, 5, 8),
+)
+
+
+def verhoeff_ok(candidate: str) -> bool:
+    """True when the digits of ``candidate`` pass the Verhoeff checksum (used by Aadhaar)."""
+    digits = [int(c) for c in candidate if c.isdigit()]
+    if not digits:
+        return False
+    c = 0
+    for i, digit in enumerate(reversed(digits)):
+        c = _VERHOEFF_D[c][_VERHOEFF_P[i % 8][digit]]
+    return c == 0
+
+
+def aadhaar_ok(candidate: str) -> bool:
+    digits = "".join(c for c in candidate if c.isdigit())
+    return len(digits) == 12 and digits[0] in "23456789" and verhoeff_ok(digits)
+
+
+def iban_ok(candidate: str) -> bool:
+    """ISO 13616 check: 15-34 alphanumerics, country letters, ISO 7064 mod-97 equals 1."""
+    s = "".join(c for c in candidate if c not in " -").upper()
+    if not (15 <= len(s) <= 34) or not s.isascii() or not s.isalnum():
+        return False
+    if not (s[:2].isalpha() and s[2:4].isdigit()):
+        return False
+    rearranged = s[4:] + s[:4]
+    return int("".join(str(int(ch, 36)) for ch in rearranged)) % 97 == 1
+
+
+def _normalize_for_scan(text: str) -> str:
+    """NFKC (fullwidth digits, NBSP, ...) and drop zero-width characters used to evade regexes."""
+    return unicodedata.normalize("NFKC", text).translate(_ZERO_WIDTH)
+
+
+def _iban_repl(m: re.Match) -> str:
+    raw = m.group(0)
+    for end in range(len(raw), 14, -1):  # longest valid prefix; the rest is ordinary text
+        if raw[end - 1].isalnum() and iban_ok(raw[:end]):
+            return "[REDACTED:IBAN]" + raw[end:]
+    return raw
+
+
 def _scrub_card_gov(text: str) -> tuple[str, int]:
     count = 0
+    text = _normalize_for_scan(text)
 
     def repl(m: re.Match) -> str:
         nonlocal count
@@ -245,7 +312,23 @@ def _scrub_card_gov(text: str) -> tuple[str, int]:
             return "[REDACTED:CARD]"
         return m.group(0)
 
+    def repl_aadhaar(m: re.Match) -> str:
+        nonlocal count
+        if aadhaar_ok(m.group(0)):
+            count += 1
+            return "[REDACTED:AADHAAR]"
+        return m.group(0)
+
+    def repl_iban(m: re.Match) -> str:
+        nonlocal count
+        out = _iban_repl(m)
+        if out != m.group(0):
+            count += 1
+        return out
+
     text = CARD_RE.sub(repl, text)
+    text = AADHAAR_RE.sub(repl_aadhaar, text)
+    text = IBAN_RE.sub(repl_iban, text)
     for label, pat in GOV_ID_RES:
         text, n = _sub(text, pat, label)
         count += n
