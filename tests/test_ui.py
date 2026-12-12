@@ -60,13 +60,15 @@ def test_investigator_runs_investigation_but_cannot_decide(mock_backend):
     at = start(view="Evidence")
     assert not at.exception
     assert at.title[0].value == "ACC-9042"
-    assert "structuring" in str(at.dataframe[0].value["typology"].tolist())
+    assert "Structuring" in at.dataframe[0].value["Typology"].tolist()
     goto(at, "SAR draft")
 
     button(at, "Run investigation").click().run()
     assert not at.exception
-    assert "AI-generated" in texts(at.info)
-    assert "Provider: Claude" in texts(at.success)
+    assert "AI-generated" in texts(at.markdown)  # status pill
+    assert "Provider: Claude" in texts(at.markdown)
+    assert "Grounded" in texts(at.markdown)
+    assert "AI-generated content" in texts(at.caption)  # full label text
     assert "Waiting for a Compliance Officer" in texts(at.info)
     assert all(t.disabled for t in at.text_area)
     labels = {b.label for b in at.button}
@@ -128,7 +130,32 @@ def test_audit_trail_lists_actions(mock_backend):
     button(at, "Approve").click().run()
     goto(at, "Audit trail")
     audit = at.dataframe[-1].value
-    assert {"investigate", "decision_approve"} <= set(audit["action"])
+    assert {"Ran investigation", "Approved"} <= set(audit["Action"])
+    assert {"Who", "Role", "When", "Details"} <= set(audit.columns)
+
+
+def test_tables_use_readable_headers_not_field_names(mock_backend):
+    at = start(view="Evidence")
+    headers = [c for df in at.dataframe for c in df.value.columns]
+    assert headers, "no tables rendered"
+    assert not [h for h in headers if "_" in h or h != h.strip() or h.islower()], headers
+
+
+def test_summary_cards_show_flagged_totals(mock_backend):
+    at = start(view="Evidence")
+    cards = {m.label: m.value for m in at.metric}
+    assert cards["Flagged transactions"] == "4"
+    assert cards["Flagged amount"] == "$39,200.00"
+    assert cards["Typologies"] == "1"
+    assert cards["Sanctions / PEP hits"] == "0"
+
+
+def test_status_pill_tracks_the_draft(mock_backend):
+    at = start(view="Evidence")
+    assert "SAR: No draft yet" in texts(at.markdown)
+    investigate_via_api(mock_backend)
+    at = start(view="Evidence")
+    assert "SAR: Awaiting officer" in texts(at.markdown)
 
 
 def test_backend_down_shows_error(monkeypatch):
