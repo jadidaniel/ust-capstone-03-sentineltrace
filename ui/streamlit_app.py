@@ -1,11 +1,21 @@
-"""AML/KYC Investigation Assistant (Streamlit).
+"""SentinelTrace investigator review screen (Streamlit).
 
-Run from the repo root:  streamlit run ui/streamlit_app.py
+Talks only to the backend API (contract/schemas.py); it never imports backend
+code or calls a model. During development, point it at the mock:
+
+    uvicorn ui.mock_api:app --port 8001
+    streamlit run ui/streamlit_app.py          # API_URL defaults to http://localhost:8001
+
+Safety rules for this file:
+  - Model-written text is shown only in text areas or tables, never through st.markdown,
+    so links, images and HTML in a narrative are not rendered (guardrail 19).
+  - Any server string placed in a markdown message goes through md_escape().
 """
 
 from __future__ import annotations
 
-import os
+import hashlib
+import re
 import sys
 from pathlib import Path
 
@@ -16,114 +26,237 @@ if str(ROOT) not in sys.path:
 import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 
-from app.aml_engine import analyze  # noqa: E402
-from app.guardrails.middleware import GatewayState  # noqa: E402
-from app.llm_router import LLMRouter  # noqa: E402
-from app.sar_assistant import SARAssistant, SARError  # noqa: E402
+from contract.schemas import CaseDetail, SARDraft, SARSections  # noqa: E402
+from ui.api_client import MOCK_USERS, ApiClient, ApiError  # noqa: E402
 
-st.set_page_config(page_title="AML/KYC Investigation Assistant", layout="wide")
-st.title("AML/KYC Investigation Assistant")
-st.caption("Synthetic data only. Drafts require Compliance Officer approval before export.")
-
-
-@st.cache_data(show_spinner="Running DuckDB analysis...")
-def load_report():
-    return analyze()
-
-
-@st.cache_resource
-def load_services():
-    officers = frozenset(
-        o.strip() for o in os.getenv("COMPLIANCE_OFFICERS", "").split(",") if o.strip()
-    )
-    return {"state": GatewayState(), "router": LLMRouter(), "officers": officers}
+SEVERITY_ICON = {"high": "🔴", "medium": "🟠", "low": "🟡"}
+STATUS_TEXT = {
+    None: "no draft",
+    "pending_officer_approval": "awaiting officer",
+    "approved": "approved",
+    "rejected": "rejected",
+    "filed": "filed",
+}
+SECTION_NAMES = ("who", "what", "when", "where", "why")
+_MD_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~:])")
 
 
-report = load_report()
-services = load_services()
-assistant = SARAssistant(
-    report,
-    officers=services["officers"],
-    router=services["router"],
-    guard_state=services["state"],
-)
+def md_escape(text: str) -> str:
+    """Escape markdown so server text is shown literally."""
+    return _MD_SPECIAL.sub(r"\\\1", text)
 
-if "drafts" not in st.session_state:
-    st.session_state.drafts = {}
+
+def flash(message: str, kind: str = "success") -> None:
+    st.session_state["flash"] = (kind, message)
+
+
+def show_flash() -> None:
+    if "flash" in st.session_state:
+        kind, message = st.session_state.pop("flash")
+        getattr(st, kind)(message)
+
+
+def call(fn, *args, ok: str | None = None, **kwargs):
+    """Run an API call; on success optionally flash `ok` and rerun, on failure show the error."""
+    try:
+        result = fn(*args, **kwargs)
+    except ApiError as exc:
+        st.error(f"Request refused ({exc.status}): {md_escape(exc.detail)}")
+        return None
+    if ok:
+        flash(ok)
+        st.rerun()
+    return result
+
+
+# --------------------------------------------------------------------------- page
+st.set_page_config(page_title="SentinelTrace · AML Review", page_icon="🛡️", layout="wide")
 
 with st.sidebar:
-    st.header("Identity")
-    analyst_id = st.text_input("Analyst ID", value="analyst-1")
-    officer_id = st.text_input("Compliance Officer ID", value="")
-    if not services["officers"]:
-        st.warning("No Compliance Officers configured (COMPLIANCE_OFFICERS). Approval is disabled.")
+    st.header("Sign in")
+    st.caption("Mock OIDC login for development.")
+    user_label = st.selectbox("User", list(MOCK_USERS), key="user")
+    token, role = MOCK_USERS[user_label]
+    is_officer = role == "compliance_officer"
+    api = ApiClient(token)
 
-tab_findings, tab_sar = st.tabs(["Findings", "SAR drafts"])
+    try:
+        h = api.health()
+        st.caption(
+            f"Claude: {'🟢 up' if h.claude_available else '🔴 down'} · "
+            f"Ollama: {'🟢 up' if h.ollama_available else '🔴 down'}"
+        )
+    except ApiError as exc:
+        st.error(f"Backend unreachable: {md_escape(exc.detail)}")
+        st.stop()
 
-with tab_findings:
-    st.subheader("Detected typologies")
-    if report.findings:
+    cases = call(api.cases)
+    if cases is None:
+        st.stop()
+    st.header("Cases")
+    if not cases:
+        st.info("No flagged cases assigned to you.")
+        st.stop()
+    by_id = {c.case_id: c for c in cases}
+    case_id = st.radio(
+        "Flagged accounts",
+        list(by_id),
+        format_func=lambda cid: (
+            f"{SEVERITY_ICON[by_id[cid].max_severity]} {by_id[cid].account_id} · "
+            f"{', '.join(by_id[cid].typologies)}"
+        ),
+        key=f"case-{token}",
+    )
+
+    st.divider()
+    st.subheader("Demo controls")
+    simulate_outage = st.toggle(
+        "Simulate Claude outage",
+        key="outage",
+        help="Mock API only: the draft is labelled as coming from the Ollama fallback.",
+    )
+
+case: CaseDetail | None = call(api.case, case_id)
+if case is None:
+    st.stop()
+
+st.title(f"{case.account_id}")
+st.caption(
+    f"{'Compliance Officer' if is_officer else 'Investigator'} view · "
+    f"SAR: {STATUS_TEXT[case.draft.status if case.draft else None]} · "
+    "Synthetic data only · Every SAR needs Compliance Officer approval"
+)
+show_flash()
+
+# A radio keeps the chosen view across reruns (st.tabs jumps back to the first tab).
+view = st.radio("View", ["Evidence", "SAR draft", "Audit trail"], horizontal=True, key="view", label_visibility="collapsed")
+
+# --------------------------------------------------------------------------- evidence
+if view == "Evidence":
+    st.subheader("Findings")
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "severity": f"{SEVERITY_ICON[f.severity]} {f.severity}",
+                    "typology": f.typology,
+                    "txn_ids": ", ".join(f.txn_ids),
+                    "summary": f.summary,
+                }
+                for f in case.findings
+            ]
+        ),
+        hide_index=True,
+        width="stretch",
+    )
+
+    st.subheader("Sanctions and PEP screening")
+    if case.sanctions_hits:
         st.dataframe(
-            pd.DataFrame(
-                [
-                    {
-                        "account": f.account_id,
-                        "typology": f.typology,
-                        "severity": f.severity,
-                        "txn_ids": ", ".join(f.txn_ids),
-                        "summary": f.summary,
-                    }
-                    for f in report.findings
-                ]
-            ),
-            use_container_width=True,
+            pd.DataFrame([h.model_dump() for h in case.sanctions_hits]),
             hide_index=True,
+            width="stretch",
+            column_config={"score": st.column_config.ProgressColumn("score", min_value=0, max_value=100)},
         )
     else:
-        st.info("No typologies detected.")
+        st.info("No counterparty matched the sanctions or PEP list.")
 
     st.subheader("Transactions (masked)")
-    st.dataframe(pd.DataFrame(report.transactions), use_container_width=True, hide_index=True)
+    flagged = {tid for f in case.findings for tid in f.txn_ids}
+    st.dataframe(
+        pd.DataFrame([{"flagged": t.txn_id in flagged, **t.model_dump()} for t in case.transactions]),
+        hide_index=True,
+        width="stretch",
+    )
 
-with tab_sar:
-    accounts = sorted({f.account_id for f in report.findings})
-    if not accounts:
-        st.info("No flagged accounts, so there is nothing to draft.")
+
+# --------------------------------------------------------------------------- SAR draft
+def draft_badges(d: SARDraft) -> None:
+    st.info(f"🤖 {md_escape(d.ai_label)}")
+    if d.provider == "claude":
+        st.success(f"Provider: Claude ({md_escape(d.model)})")
     else:
-        account = st.selectbox("Flagged account", accounts)
-        if st.button("Draft SAR narrative", type="primary"):
-            try:
-                draft = assistant.draft(account, analyst_id)
-                st.session_state.drafts[draft.draft_id] = draft
-                st.success(f"Draft {draft.draft_id} created via {draft.provider}. Awaiting approval.")
-            except SARError as exc:
-                st.error(f"Draft rejected: {exc}")
-            except Exception as exc:  # provider failure with no fallback
-                st.error(f"Draft failed: {type(exc).__name__}")
+        st.warning(
+            f"Fallback: Ollama ({md_escape(d.model)}) answered because Claude was unavailable. "
+            f"Reason: {md_escape(d.fallback_reason or 'not given')}"
+        )
+    if d.grounded:
+        st.success("Grounded: every cited transaction ID and amount matches the ledger.")
+    else:
+        st.error("Not grounded. Approval is blocked until the narrative is fixed or rejected.")
+        for issue in d.grounding_issues:
+            st.text(f"• {issue}")
 
-        for draft_id, draft in list(st.session_state.drafts.items())[::-1]:
-            with st.container(border=True):
-                st.markdown(f"**Draft {draft_id}** · account {draft.account_id} · status: `{draft.status}`")
-                st.markdown(draft.narrative)
-                st.caption(f"Cited: {', '.join(draft.cited_txn_ids)} · " + " ".join(draft.labels))
-                if draft.status == "pending_officer_approval":
-                    col_a, col_b = st.columns(2)
-                    if col_a.button("Approve", key=f"approve-{draft_id}"):
-                        try:
-                            assistant.approve(draft, officer_id)
-                            st.rerun()
-                        except SARError as exc:
-                            st.error(str(exc))
-                    if col_b.button("Reject", key=f"reject-{draft_id}"):
-                        try:
-                            assistant.approve(draft, officer_id, decision=False)
-                            st.rerun()
-                        except SARError as exc:
-                            st.error(str(exc))
-                elif draft.status == "approved":
-                    st.download_button(
-                        "Export approved SAR",
-                        data=assistant.export(draft),
-                        file_name=f"sar_{draft_id}.txt",
-                        key=f"export-{draft_id}",
-                    )
+
+def sections_editor(d: SARDraft, editable: bool) -> SARSections:
+    values = {}
+    for name in SECTION_NAMES:
+        saved = getattr(d.sections, name)
+        # The key includes the saved text, so the box refreshes when the server copy changes.
+        values[name] = st.text_area(
+            name.capitalize(),
+            value=saved,
+            key=f"{d.draft_id}-{name}-{hashlib.sha1(saved.encode()).hexdigest()[:8]}",
+            disabled=not editable,
+            height=90,
+        )
+    return SARSections(**values) if all(v.strip() for v in values.values()) else d.sections
+
+
+if view == "SAR draft":
+    d = case.draft
+    if d is None or d.status == "rejected":
+        if d is not None:
+            st.info(f"The previous draft was rejected by {md_escape(d.decided_by or 'an officer')}.")
+        if st.button("Run investigation", type="primary"):
+            with st.spinner("Running TxnAnalyzer → SanctionsScreen → SARDrafter..."):
+                call(api.investigate, case.case_id, simulate_outage, ok="Draft created.")
+    else:
+        draft_badges(d)
+        st.caption(
+            f"Draft {d.draft_id} · status: {STATUS_TEXT[d.status]} · drafted by {d.drafted_by}"
+            + (f" · decided by {d.decided_by}" if d.decided_by else "")
+            + (" · edited by officer" if d.edited_by_officer else "")
+        )
+
+        pending = d.status == "pending_officer_approval"
+        edited = sections_editor(d, editable=is_officer and pending)
+        st.caption("Cited transactions: " + (", ".join(d.cited_txn_ids) or "none"))
+
+        if pending and not is_officer:
+            st.info("Waiting for a Compliance Officer to approve, edit or reject this draft.")
+        elif pending:
+            comment = st.text_input("Comment for the audit trail (optional)", key=f"{d.draft_id}-comment")
+            c1, c2, c3 = st.columns(3)
+            if c1.button("Approve", type="primary", disabled=not d.grounded, width="stretch"):
+                call(api.decide, case.case_id, "approve", comment=comment, ok="SAR approved.")
+            if c2.button("Save edits & approve", width="stretch"):
+                call(api.decide, case.case_id, "edit", sections=edited, comment=comment, ok="Edits saved and SAR approved.")
+            if c3.button("Reject", width="stretch"):
+                call(api.decide, case.case_id, "reject", comment=comment, ok="SAR rejected.")
+        elif d.status == "approved":
+            if is_officer:
+                if st.button("File SAR", type="primary"):
+                    receipt = call(api.file, case.case_id)
+                    if receipt:
+                        st.session_state[f"receipt-{case.case_id}"] = receipt
+                        flash("SAR marked as filed. Nothing is sent to any regulator.")
+                        st.rerun()
+            else:
+                st.info("Approved. Waiting for the Compliance Officer to file it.")
+        elif d.status == "filed":
+            st.success(f"Filed by {md_escape(d.decided_by or 'officer')}.")
+            receipt = st.session_state.get(f"receipt-{case.case_id}")
+            if receipt:
+                st.text_area("Export", receipt.export_text, height=220, disabled=True)
+                st.download_button("Download SAR", receipt.export_text, file_name=f"sar_{receipt.draft_id}.txt")
+
+# --------------------------------------------------------------------------- audit
+if view == "Audit trail":
+    events = call(api.audit, case.case_id) or []
+    hide_views = st.checkbox("Hide page views", value=True)
+    rows = [e.model_dump() for e in events if not (hide_views and e.action == "view_case")]
+    if rows:
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    else:
+        st.info("No actions recorded yet.")
