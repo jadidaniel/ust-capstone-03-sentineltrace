@@ -1,0 +1,1011 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "SentinelTrace AML API (mock)",
+    "description": "Mock of the investigator API. Shapes follow contract/schemas.py.",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Health",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cases": {
+      "get": {
+        "summary": "List Cases",
+        "operationId": "list_cases_cases_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CaseSummary"
+                  },
+                  "title": "Response List Cases Cases Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cases/{case_id}": {
+      "get": {
+        "summary": "Get Case",
+        "operationId": "get_case_cases__case_id__get",
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Case Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cases/{case_id}/investigate": {
+      "post": {
+        "summary": "Investigate",
+        "operationId": "investigate_cases__case_id__investigate_post",
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Case Id"
+            }
+          },
+          {
+            "name": "simulate_outage",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "MOCK ONLY: pretend Claude is down",
+              "default": false,
+              "title": "Simulate Outage"
+            },
+            "description": "MOCK ONLY: pretend Claude is down"
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SARDraft"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cases/{case_id}/decision": {
+      "post": {
+        "summary": "Decide",
+        "operationId": "decide_cases__case_id__decision_post",
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Case Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SARDraft"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cases/{case_id}/file": {
+      "post": {
+        "summary": "File Sar",
+        "operationId": "file_sar_cases__case_id__file_post",
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Case Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FilingReceipt"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cases/{case_id}/audit": {
+      "get": {
+        "summary": "Get Audit",
+        "operationId": "get_audit_cases__case_id__audit_get",
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Case Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AuditEvent"
+                  },
+                  "title": "Response Get Audit Cases  Case Id  Audit Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AuditEvent": {
+        "properties": {
+          "ts": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Ts"
+          },
+          "case_id": {
+            "type": "string",
+            "title": "Case Id"
+          },
+          "actor": {
+            "type": "string",
+            "title": "Actor"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "investigator",
+              "compliance_officer"
+            ],
+            "title": "Role"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "ts",
+          "case_id",
+          "actor",
+          "role",
+          "action"
+        ],
+        "title": "AuditEvent"
+      },
+      "CaseDetail": {
+        "properties": {
+          "case_id": {
+            "type": "string",
+            "title": "Case Id"
+          },
+          "account_id": {
+            "type": "string",
+            "title": "Account Id"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "title": "Findings"
+          },
+          "transactions": {
+            "items": {
+              "$ref": "#/components/schemas/Transaction"
+            },
+            "type": "array",
+            "title": "Transactions"
+          },
+          "sanctions_hits": {
+            "items": {
+              "$ref": "#/components/schemas/SanctionsHit"
+            },
+            "type": "array",
+            "title": "Sanctions Hits"
+          },
+          "draft": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SARDraft"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "case_id",
+          "account_id",
+          "findings",
+          "transactions",
+          "sanctions_hits"
+        ],
+        "title": "CaseDetail"
+      },
+      "CaseSummary": {
+        "properties": {
+          "case_id": {
+            "type": "string",
+            "title": "Case Id"
+          },
+          "account_id": {
+            "type": "string",
+            "title": "Account Id"
+          },
+          "typologies": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "structuring",
+                "velocity",
+                "round_trip",
+                "mule",
+                "sanctions_match",
+                "sanctions_near_match",
+                "card_data_exposure"
+              ]
+            },
+            "type": "array",
+            "title": "Typologies"
+          },
+          "max_severity": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Max Severity"
+          },
+          "draft_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "pending_officer_approval",
+                  "approved",
+                  "rejected",
+                  "filed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "case_id",
+          "account_id",
+          "typologies",
+          "max_severity"
+        ],
+        "title": "CaseSummary"
+      },
+      "DecisionRequest": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "edit",
+              "reject"
+            ],
+            "title": "Action"
+          },
+          "sections": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SARSections"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Required when action is 'edit': the officer's edited narrative"
+          },
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment"
+          }
+        },
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "title": "DecisionRequest"
+      },
+      "FilingReceipt": {
+        "properties": {
+          "case_id": {
+            "type": "string",
+            "title": "Case Id"
+          },
+          "draft_id": {
+            "type": "string",
+            "title": "Draft Id"
+          },
+          "status": {
+            "type": "string",
+            "const": "filed",
+            "title": "Status"
+          },
+          "filed_by": {
+            "type": "string",
+            "title": "Filed By"
+          },
+          "export_text": {
+            "type": "string",
+            "title": "Export Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "case_id",
+          "draft_id",
+          "status",
+          "filed_by",
+          "export_text"
+        ],
+        "title": "FilingReceipt",
+        "description": "Marks an approved SAR as ready for filing. Nothing is sent to any regulator."
+      },
+      "Finding": {
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "title": "Account Id"
+          },
+          "typology": {
+            "type": "string",
+            "enum": [
+              "structuring",
+              "velocity",
+              "round_trip",
+              "mule",
+              "sanctions_match",
+              "sanctions_near_match",
+              "card_data_exposure"
+            ],
+            "title": "Typology"
+          },
+          "txn_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Txn Ids"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Severity"
+          }
+        },
+        "type": "object",
+        "required": [
+          "account_id",
+          "typology",
+          "txn_ids",
+          "summary",
+          "severity"
+        ],
+        "title": "Finding"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "Health": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "degraded"
+            ],
+            "title": "Status"
+          },
+          "claude_available": {
+            "type": "boolean",
+            "title": "Claude Available"
+          },
+          "ollama_available": {
+            "type": "boolean",
+            "title": "Ollama Available"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "claude_available",
+          "ollama_available"
+        ],
+        "title": "Health"
+      },
+      "SARDraft": {
+        "properties": {
+          "draft_id": {
+            "type": "string",
+            "title": "Draft Id"
+          },
+          "case_id": {
+            "type": "string",
+            "title": "Case Id"
+          },
+          "account_id": {
+            "type": "string",
+            "title": "Account Id"
+          },
+          "sections": {
+            "$ref": "#/components/schemas/SARSections"
+          },
+          "cited_txn_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Cited Txn Ids"
+          },
+          "grounded": {
+            "type": "boolean",
+            "title": "Grounded",
+            "description": "True when every cited txn_id and amount matches the ledger"
+          },
+          "grounding_issues": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Grounding Issues"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "claude",
+              "ollama_fallback"
+            ],
+            "title": "Provider"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "fallback_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fallback Reason",
+            "description": "Set only when provider is ollama_fallback"
+          },
+          "requires_compliance_hitl": {
+            "type": "boolean",
+            "const": true,
+            "title": "Requires Compliance Hitl",
+            "default": true
+          },
+          "ai_generated": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ai Generated",
+            "default": true
+          },
+          "ai_label": {
+            "type": "string",
+            "title": "Ai Label",
+            "default": "AI-generated content: verify before relying on it."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending_officer_approval",
+              "approved",
+              "rejected",
+              "filed"
+            ],
+            "title": "Status",
+            "default": "pending_officer_approval"
+          },
+          "edited_by_officer": {
+            "type": "boolean",
+            "title": "Edited By Officer",
+            "default": false
+          },
+          "drafted_by": {
+            "type": "string",
+            "title": "Drafted By"
+          },
+          "decided_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided By"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "draft_id",
+          "case_id",
+          "account_id",
+          "sections",
+          "cited_txn_ids",
+          "grounded",
+          "provider",
+          "model",
+          "drafted_by",
+          "created_at"
+        ],
+        "title": "SARDraft"
+      },
+      "SARSections": {
+        "properties": {
+          "who": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Who"
+          },
+          "what": {
+            "type": "string",
+            "minLength": 1,
+            "title": "What"
+          },
+          "when": {
+            "type": "string",
+            "minLength": 1,
+            "title": "When"
+          },
+          "where": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Where"
+          },
+          "why": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Why"
+          }
+        },
+        "type": "object",
+        "required": [
+          "who",
+          "what",
+          "when",
+          "where",
+          "why"
+        ],
+        "title": "SARSections",
+        "description": "The 5Ws narrative. Every section must cite txn_ids such as T001."
+      },
+      "SanctionsHit": {
+        "properties": {
+          "txn_id": {
+            "type": "string",
+            "title": "Txn Id"
+          },
+          "counterparty": {
+            "type": "string",
+            "title": "Counterparty"
+          },
+          "matched_entity": {
+            "type": "string",
+            "title": "Matched Entity"
+          },
+          "list_type": {
+            "type": "string",
+            "enum": [
+              "SANCTIONED",
+              "PEP"
+            ],
+            "title": "List Type"
+          },
+          "score": {
+            "type": "number",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Score",
+            "description": "Fuzzy match score, 0-100"
+          },
+          "threshold": {
+            "type": "number",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Threshold"
+          }
+        },
+        "type": "object",
+        "required": [
+          "txn_id",
+          "counterparty",
+          "matched_entity",
+          "list_type",
+          "score",
+          "threshold"
+        ],
+        "title": "SanctionsHit"
+      },
+      "Transaction": {
+        "properties": {
+          "txn_id": {
+            "type": "string",
+            "title": "Txn Id"
+          },
+          "date": {
+            "type": "string",
+            "title": "Date",
+            "description": "ISO date, YYYY-MM-DD"
+          },
+          "account_id": {
+            "type": "string",
+            "title": "Account Id"
+          },
+          "counterparty": {
+            "type": "string",
+            "title": "Counterparty"
+          },
+          "txn_type": {
+            "type": "string",
+            "title": "Txn Type"
+          },
+          "amount_usd": {
+            "type": "number",
+            "title": "Amount Usd"
+          },
+          "channel": {
+            "type": "string",
+            "title": "Channel"
+          },
+          "memo": {
+            "type": "string",
+            "title": "Memo"
+          }
+        },
+        "type": "object",
+        "required": [
+          "txn_id",
+          "date",
+          "account_id",
+          "counterparty",
+          "txn_type",
+          "amount_usd",
+          "channel",
+          "memo"
+        ],
+        "title": "Transaction",
+        "description": "A ledger row with card numbers and other identifiers already masked."
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    }
+  }
+}
