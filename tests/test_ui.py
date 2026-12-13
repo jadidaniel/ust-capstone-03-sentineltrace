@@ -1,4 +1,7 @@
-"""UI tests: run the real Streamlit script against the mock API in-process (no servers needed)."""
+"""UI tests: run the real Streamlit script in-process (no servers needed).
+
+Every test runs against the mock API and against the draft real API (fake router, no live LLM).
+"""
 
 from pathlib import Path
 
@@ -7,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from streamlit.testing.v1 import AppTest
 
+from tests.test_api_contract import real_client
 from ui import api_client, mock_api
 
 APP = str(Path(__file__).resolve().parent.parent / "ui" / "streamlit_app.py")
@@ -15,10 +19,15 @@ OFFICER = "officer-1 (Compliance Officer)"
 CASE = "CASE-ACC-9042"
 
 
-@pytest.fixture()
-def mock_backend(monkeypatch):
-    mock_api.reset_state()
-    client = TestClient(mock_api.app)
+@pytest.fixture(params=["mock", "real"])
+def mock_backend(request, monkeypatch, tmp_path):
+    """The backend under test (name kept so the tests read the same for both APIs)."""
+    if request.param == "mock":
+        mock_api.reset_state()
+        client = TestClient(mock_api.app)
+    else:
+        client = real_client(tmp_path)
+    client.backend = request.param
     monkeypatch.setattr(api_client, "make_client", lambda: client)
     return client
 
@@ -76,6 +85,8 @@ def test_investigator_runs_investigation_but_cannot_decide(mock_backend):
 
 
 def test_simulated_outage_shows_fallback_badge(mock_backend):
+    if mock_backend.backend != "mock":
+        pytest.skip("the outage toggle only exists on the mock API")
     at = start()
     at.sidebar.toggle[0].set_value(True).run()
     button(at, "Run investigation").click().run()

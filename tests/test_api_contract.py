@@ -36,11 +36,8 @@ class _FakeRouter:
                                fallback_used=False, fallback_reason=None)
 
 
-@pytest.fixture(params=["mock", "real"])
-def client(request, tmp_path):
-    if request.param == "mock":
-        mock_api.reset_state()
-        return TestClient(mock_api.app)
+def real_client(tmp_path) -> TestClient:
+    """The draft real API on the team's pipeline, with a fake router (no live LLM)."""
     app = api_draft.create_app(
         api_draft.ApiConfig.from_env({"SENTINELTRACE_DEV_TOKENS": "1"}),
         router=_FakeRouter(),
@@ -49,6 +46,14 @@ def client(request, tmp_path):
         provider_probe=lambda: (True, True),
     )
     return TestClient(app)
+
+
+@pytest.fixture(params=["mock", "real"])
+def client(request, tmp_path):
+    if request.param == "mock":
+        mock_api.reset_state()
+        return TestClient(mock_api.app)
+    return real_client(tmp_path)
 
 
 def mock_only(client):
