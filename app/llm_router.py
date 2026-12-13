@@ -28,6 +28,19 @@ class LLMRouterError(RuntimeError):
     """Raised when both the primary and the fallback provider fail."""
 
 
+def _ollama_message(message: Mapping[str, Any]) -> dict[str, Any]:
+    """Ollama takes plain text plus a separate ``images`` list of base64 strings."""
+    content = message.get("content")
+    if not isinstance(content, list):
+        return {"role": message["role"], "content": content}
+    text = "".join(b.get("text", "") for b in content if b.get("type") == "text")
+    images = [b["source"]["data"] for b in content if b.get("type") == "image"]
+    out: dict[str, Any] = {"role": message["role"], "content": text}
+    if images:
+        out["images"] = images
+    return out
+
+
 @dataclass(frozen=True)
 class ChatResult:
     text: str
@@ -119,11 +132,11 @@ class LLMRouter:
         resp = self._anthropic.messages.create(**kwargs)
         return "".join(b.text for b in resp.content if getattr(b, "type", None) == "text")
 
-    def _call_ollama(self, messages: Sequence[Mapping[str, str]], system: str | None) -> str:
-        chat_messages: list[dict[str, str]] = []
+    def _call_ollama(self, messages: Sequence[Mapping[str, Any]], system: str | None) -> str:
+        chat_messages: list[dict[str, Any]] = []
         if system:
             chat_messages.append({"role": "system", "content": system})
-        chat_messages.extend(dict(m) for m in messages)
+        chat_messages.extend(_ollama_message(m) for m in messages)
         payload = {"model": self.ollama_model, "messages": chat_messages, "stream": False}
         resp = self._http.post(f"{self.ollama_url}/api/chat", json=payload)
         resp.raise_for_status()

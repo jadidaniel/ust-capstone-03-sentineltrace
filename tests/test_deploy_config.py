@@ -28,28 +28,48 @@ def test_dockerfile_never_copies_secrets_or_the_whole_context():
     assert ".env" in ignore and ".venv" in ignore and ".git" in ignore
 
 
-def test_app_service_is_locked_down_and_matches_the_image_user():
-    app = SERVICES["app"]
-    assert app["user"] == "10001:10001"
-    assert app["read_only"] is True
-    assert app["cap_drop"] == ["ALL"]
-    assert "no-new-privileges:true" in app["security_opt"]
-    assert "ports" not in app  # reachable only through ingress
+import pytest
+
+
+@pytest.mark.parametrize("name", ["app", "api"])
+def test_app_and_api_services_are_locked_down_and_match_the_image_user(name):
+    service = SERVICES[name]
+    assert service["user"] == "10001:10001"
+    assert service["read_only"] is True
+    assert service["cap_drop"] == ["ALL"]
+    assert "no-new-privileges:true" in service["security_opt"]
+    assert "ports" not in service  # app only through ingress; api not published at all
 
 
 def test_app_has_no_direct_internet_route():
     assert COMPOSE["networks"]["internal"]["internal"] is True
     assert SERVICES["app"]["networks"] == ["internal"]
+    assert SERVICES["api"]["networks"] == ["internal"]
     assert SERVICES["ollama"]["networks"] == ["internal"]  # private endpoint (#3)
     assert [n for n, s in SERVICES.items() if "egress" in s["networks"]] == ["egress-proxy"]
     assert [n for n, s in SERVICES.items() if "public" in s["networks"]] == ["ingress"]
 
 
-def test_app_reaches_the_world_only_through_the_proxy_and_ollama_over_the_internal_network():
-    env = SERVICES["app"]["environment"]
+def test_api_reaches_the_world_only_through_the_proxy_and_ollama_over_the_internal_network():
+    env = SERVICES["api"]["environment"]
     assert env["HTTPS_PROXY"] == "http://egress-proxy:3128"
     assert env["OLLAMA_BASE_URL"] == "http://ollama:11434"
     assert "ollama" in env["NO_PROXY"]
+
+
+def test_ui_container_is_only_an_api_client():
+    """The Streamlit container holds no secrets and has no proxy, model or ledger access (FR-08)."""
+    app = SERVICES["app"]
+    assert app["environment"] == {"API_BASE_URL": "http://api:8000"}
+    assert "env_file" not in app and "volumes" not in app
+    assert "api" in app["depends_on"]
+
+
+def test_api_service_runs_the_factory_with_a_healthcheck_and_the_demo_issuer():
+    api = SERVICES["api"]
+    assert api["command"][:4] == ["uvicorn", "app.api:create_app", "--factory", "--host"]
+    assert "/health" in " ".join(api["healthcheck"]["test"])
+    assert api["env_file"] == ".env"  # API_TOKEN_SECRET and COMPLIANCE_OFFICERS come from .env, never the image
 
 
 def test_squid_allowlist_matches_the_application_allowlist():
@@ -80,4 +100,7 @@ def test_requirements_cover_the_runtime_stack():
         for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.startswith("#")
     }
-    assert {"langgraph", "opentelemetry-sdk", "opentelemetry-api", "jsonschema", "pyyaml", "duckdb", "streamlit"} <= packages
+    assert {
+        "langgraph", "opentelemetry-sdk", "opentelemetry-api", "jsonschema", "pyyaml", "duckdb", "streamlit",
+        "fastapi", "uvicorn", "pyjwt", "httpx",
+    } <= packages

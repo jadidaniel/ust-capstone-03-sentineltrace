@@ -1,0 +1,166 @@
+"""FR-08 review screen (Streamlit AppTest) driven through the real API. Offline: fake router, seeded ledger."""
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from streamlit.testing.v1 import AppTest
+
+from app.agents import InvestigationPipeline
+from app.api import create_app
+from app.guardrails.middleware import GatewayState
+from ui.api_client import ApiClient
+
+UI = Path(__file__).resolve().parent.parent / "ui" / "streamlit_app.py"
+SECRET = "ui-test-secret-at-least-32-chars-long"
+OFFICER = "officer-1"
+NARRATIVE = (
+    "Who: account ACC-9042 held by the customer. "
+    "What: four cash deposits of $9,800.00 (T001, T002, T003, T004) totalling $39,200.00, "
+    "consistent with structuring. When: 2026-11-02 to 2026-11-05. Where: branch and ATM. "
+    "Why: the repeated deposits sit just under the reporting threshold."
+)
+
+
+class FakeRouter:
+    claude_model = "claude-sonnet-5-gama"
+
+    def chat(self, messages, system=None, max_tokens=1024):
+        return SimpleNamespace(text=NARRATIVE, provider="claude", fallback_used=False, fallback_reason=None)
+
+
+@pytest.fixture
+def api(tmp_path):
+    pipeline = InvestigationPipeline(
+        router=FakeRouter(),
+        officers=frozenset({OFFICER}),
+        guard_state=GatewayState(audit_path=tmp_path / "audit.jsonl"),
+    )
+    return TestClient(
+        create_app(secret=SECRET, officers=frozenset({OFFICER}), pipeline=pipeline, mock_issuer=True)
+    )
+
+
+@pytest.fixture
+def app(api):
+    at = AppTest.from_file(str(UI), default_timeout=60)
+    at.session_state["api_client"] = ApiClient(http=api)
+    at.run()
+    return at
+
+
+def draft_9042(at):
+    at.selectbox[0].select("ACC-9042")
+    at.run()
+    click(at, "Investigate and draft SAR")
+
+
+def click(at, label):
+    next(b for b in at.button if b.label == label).click()
+    at.run()
+
+
+def text(at):
+    return " ".join(e.value for e in at.text)
+
+
+def test_review_screen_renders_three_tabs_from_api_data(app):
+    assert not app.exception
+    assert app.title[0].value == "AML/KYC Investigation Assistant"
+    assert [t.label for t in app.tabs] == [
+        "Findings", "Sanctions screening", "SAR drafts", "Customer onboarding (KYC)",
+    ]
+    assert any(b.label == "Investigate and draft SAR" for b in app.button)
+    assert "ACC-9042" in app.selectbox[0].options
+
+
+def test_screen_reports_when_the_api_is_unreachable():
+    def refuse(request):
+        raise httpx.ConnectError("refused")
+
+    at = AppTest.from_file(str(UI), default_timeout=60)
+    at.session_state["api_client"] = ApiClient(
+        http=httpx.Client(base_url="http://api.invalid", transport=httpx.MockTransport(refuse))
+    )
+    at.run()
+    assert not at.exception
+    assert any("API unavailable" in e.value for e in at.error)
+
+
+def test_draft_shows_ai_label_hitl_flag_and_5ws_as_plain_text(app):
+    draft_9042(app)
+    assert not app.exception
+    assert any("pending_officer_approval" in m.value for m in app.markdown)
+    shown = text(app)
+    for label in ("Who:", "What:", "When:", "Where:", "Why:"):
+        assert label in shown
+    assert "T001" in " ".join(c.value for c in app.caption) and "AI-generated" in " ".join(
+        c.value for c in app.caption
+    )
+    assert app.json[0].value.find('"requires_compliance_hitl": true') >= 0
+
+
+def test_analyst_cannot_approve_from_the_ui(app):
+    draft_9042(app)
+    app.sidebar.text_input[1].set_value("intruder")
+    app.run()
+    click(app, "Approve")
+    assert any("403" in e.value for e in app.error)
+    assert not any(b.label == "Record as filed (internal)" for b in app.button)
+
+
+def test_officer_edit_approve_file_flow(app, api):
+    draft_9042(app)
+    app.sidebar.text_input[1].set_value(OFFICER)
+    app.run()
+
+    next(t for t in app.toggle if t.label.startswith("Edit narrative")).set_value(True)
+    app.run()
+    area = app.text_area[0]
+    area.set_value(area.value.replace("Why: the", "Why: reviewed by officer; the"))
+    app.run()
+    click(app, "Save edit")
+    assert not app.error and "reviewed by officer" in text(app)
+
+    next(t for t in app.toggle if t.label.startswith("Edit narrative")).set_value(True)
+    app.run()
+    app.text_area[0].set_value(app.text_area[0].value + " Also T999.")
+    app.run()
+    click(app, "Save edit")
+    assert any("400" in e.value for e in app.error)  # ungrounded edit refused
+
+    click(app, "Approve")
+    assert any("approved" in m.value for m in app.markdown)
+    click(app, "Record as filed (internal)")
+    assert any("Nothing was sent to a regulator" in i.value for i in app.info)
+    assert any(d.label == "Export approved SAR" for d in app.get("download_button"))
+
+    token = api.post("/auth/mock-token", json={"user_id": OFFICER, "role": "officer"}).json()["access_token"]
+    case = api.get("/cases", headers={"Authorization": f"Bearer {token}"}).json()[0]
+    assert case["filed"] is True and case["submitted_to_regulator"] is False
+
+
+def test_ui_does_not_import_the_pipeline_or_a_model():
+    source = UI.read_text(encoding="utf-8") + (UI.parent / "api_client.py").read_text(encoding="utf-8")
+    for forbidden in ("app.agents", "app.llm_router", "import anthropic", "app.sar_assistant"):
+        assert forbidden not in source
+
+
+def test_kyc_tab_screens_an_alias_customer_and_shows_an_alert(app):
+    tab_fields = {t.label: t for t in app.text_input}
+    tab_fields["Full name"].set_value("Ilse M. Kantor")
+    tab_fields["Mobile number (stored masked)"].set_value("+91 98765 43210")
+    click(app, "Screen customer")
+    assert not app.exception
+    assert any(w.value.startswith("Alert:") for w in app.warning)
+    shown = " ".join(c.value for c in app.caption) + " " + text(app)
+    assert "Ilse Marrow Kantor" in shown
+    assert "98765" not in shown  # the raw mobile number is never rendered
+
+
+def test_kyc_tab_has_no_government_id_number_field(app):
+    labels = " ".join(t.label.lower() for t in app.text_input)
+    for forbidden in ("aadhaar", "pan", "passport number", "ssn", "licence number"):
+        assert forbidden not in labels

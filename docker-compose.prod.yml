@@ -8,11 +8,15 @@
 name: sentineltrace
 
 services:
-  app:
+  # FastAPI service: the only container that reaches a model (through egress-proxy and Ollama).
+  # Needs API_TOKEN_SECRET (32+ chars) and COMPLIANCE_OFFICERS in .env. MOCK_OIDC_ENABLED is a demo
+  # stand-in for a real OIDC issuer; the API has no published port, only Streamlit can reach it.
+  api:
     build:
       context: .
       dockerfile: Dockerfile
     image: sentineltrace-app:prod
+    command: ["uvicorn", "app.api:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
     env_file: .env
     environment:
       OLLAMA_BASE_URL: http://ollama:11434
@@ -21,6 +25,7 @@ services:
       NO_PROXY: ollama,localhost,127.0.0.1
       AUDIT_LOG_PATH: /app/logs/audit.jsonl
       AUDIT_SPAN_FILE: /app/logs/audit_spans.jsonl
+      MOCK_OIDC_ENABLED: "true"
     user: "10001:10001"
     read_only: true
     tmpfs:
@@ -33,9 +38,36 @@ services:
       - app-logs:/app/logs
     networks:
       - internal
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     depends_on:
       - ollama
       - egress-proxy
+    restart: unless-stopped
+
+  # Streamlit review UI: a client of the API only. No secrets, no proxy, no model access.
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: sentineltrace-app:prod
+    environment:
+      API_BASE_URL: http://api:8000
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - internal
+    depends_on:
+      - api
     restart: unless-stopped
 
   ingress:

@@ -1,0 +1,412 @@
+"""FastAPI service for the investigator UI (FR-06, FR-08; guardrails #1, #11, #14).
+
+The API only wraps existing code: ``InvestigationPipeline`` drafts, ``SARAssistant`` reviews.
+It never calls a model itself (all LLM calls stay in ``app/llm_router.py``).
+
+Auth: ``Authorization: Bearer <JWT>`` signed HS256 with ``API_TOKEN_SECRET``. Claims: ``sub`` (user id),
+``role`` (``analyst`` or ``officer``), ``exp``. ``POST /auth/mock-token`` is a stand-in for an OIDC
+issuer and exists only when ``MOCK_OIDC_ENABLED=true``.
+
+"Filing" records the case as filed internally. It never submits anything to a regulator and never
+touches an account (CLAUDE.md: no auto-filing, no freezes).
+
+Run:  uvicorn app.api:create_app --factory --host 0.0.0.0 --port 8000
+"""
+
+import os
+import threading
+import time
+import uuid
+from dataclasses import asdict
+from typing import Annotated, Any
+
+import jwt
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from app.agents import InvestigationPipeline
+from app.agents.pipeline import PipelineResult
+from app.aml_engine import DATA_DIR, AMLReport, analyze
+from app.audit import audit_span, configure_from_env
+from app.guardrails.middleware import GatewayState
+from app.kyc_image import screen_face
+from app.kyc_screening import (
+    KycInputError,
+    load_watchlist,
+    screen_profile,
+    sanitize_photo,
+    validate_intake,
+    MAX_PHOTO_BYTES,
+)
+from app.llm_router import LLMRouter
+from app.sar_assistant import SARError, SARPermissionError, SARStateError
+
+ROLES = ("analyst", "officer")
+TOKEN_TTL_S = 3600
+MIN_SECRET_LEN = 32
+ACCOUNT_PATTERN = r"^[A-Za-z0-9_-]{1,32}$"
+USER_PATTERN = r"^[A-Za-z0-9_.@-]{1,64}$"
+
+
+class User(BaseModel):
+    user_id: str
+    role: str
+
+
+class CaseRequest(BaseModel):
+    account_id: str = Field(pattern=ACCOUNT_PATTERN)
+
+
+class EditRequest(BaseModel):
+    narrative: str = Field(min_length=1, max_length=8000)
+
+
+class DecisionRequest(BaseModel):
+    decision: str = Field(pattern=r"^(clear|escalate)$")
+
+
+class MockTokenRequest(BaseModel):
+    user_id: str = Field(pattern=USER_PATTERN)
+    role: str = Field(pattern=r"^(analyst|officer)$")
+
+
+class CaseStore:
+    """In-memory case records (no long-term memory in the MVP; erase just deletes the entry)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._cases: dict[str, PipelineResult] = {}
+        self._filed: dict[str, str] = {}  # case_id -> officer who filed it
+
+    def add(self, result: PipelineResult) -> None:
+        with self._lock:
+            self._cases[result.case_id] = result
+
+    def get(self, case_id: str) -> PipelineResult | None:
+        with self._lock:
+            return self._cases.get(case_id)
+
+    def all(self) -> list[PipelineResult]:
+        with self._lock:
+            return list(self._cases.values())
+
+    def mark_filed(self, case_id: str, officer_id: str) -> bool:
+        """Atomically record filing; False if it was already filed."""
+        with self._lock:
+            if case_id in self._filed:
+                return False
+            self._filed[case_id] = officer_id
+            return True
+
+    def filed_by(self, case_id: str) -> str | None:
+        with self._lock:
+            return self._filed.get(case_id)
+
+    def erase(self, case_id: str) -> bool:
+        with self._lock:
+            self._filed.pop(case_id, None)
+            return self._cases.pop(case_id, None) is not None
+
+
+def issue_token(secret: str, user_id: str, role: str, ttl_s: int = TOKEN_TTL_S) -> str:
+    return jwt.encode({"sub": user_id, "role": role, "exp": int(time.time()) + ttl_s}, secret, algorithm="HS256")
+
+
+def _case_view(result: PipelineResult, store: CaseStore) -> dict[str, Any]:
+    filed_by = store.filed_by(result.case_id)
+    return {
+        "case_id": result.case_id,
+        "account_id": result.account_id,
+        "elapsed_s": round(result.elapsed_s, 2),
+        "filed": filed_by is not None,
+        "filed_by": filed_by,
+        "submitted_to_regulator": False,  # never automatic; out of scope (PRD)
+        "payload": result.payload(),
+    }
+
+
+def create_app(
+    *,
+    secret: str | None = None,
+    officers: frozenset[str] | None = None,
+    pipeline: InvestigationPipeline | None = None,
+    report: AMLReport | None = None,
+    mock_issuer: bool | None = None,
+) -> FastAPI:
+    secret = secret if secret is not None else os.getenv("API_TOKEN_SECRET", "")
+    if len(secret) < MIN_SECRET_LEN:
+        raise RuntimeError(f"API_TOKEN_SECRET must be set to at least {MIN_SECRET_LEN} characters")
+    if officers is None:
+        officers = frozenset(o.strip() for o in os.getenv("COMPLIANCE_OFFICERS", "").split(",") if o.strip())
+    if mock_issuer is None:
+        mock_issuer = os.getenv("MOCK_OIDC_ENABLED", "").lower() == "true"
+    if pipeline is None:
+        configure_from_env()  # audit spans to AUDIT_SPAN_FILE or OTLP
+        pipeline = InvestigationPipeline(router=LLMRouter(), officers=officers, guard_state=GatewayState())
+
+    app = FastAPI(title="SentinelTrace API", docs_url=None, redoc_url=None)
+    store = CaseStore()
+    ledger: dict[str, AMLReport] = {}
+
+    def get_report() -> AMLReport:
+        if report is not None:
+            return report
+        if "r" not in ledger:
+            ledger["r"] = analyze()
+        return ledger["r"]
+
+    def current_user(request: Request) -> User:
+        header = request.headers.get("authorization", "")
+        scheme, _, token = header.partition(" ")
+        if scheme.lower() != "bearer" or not token:
+            raise HTTPException(401, "missing bearer token", headers={"WWW-Authenticate": "Bearer"})
+        try:
+            claims = jwt.decode(token, secret, algorithms=["HS256"], options={"require": ["exp", "sub", "role"]})
+        except jwt.PyJWTError:
+            raise HTTPException(401, "invalid or expired token", headers={"WWW-Authenticate": "Bearer"})
+        if claims["role"] not in ROLES or not isinstance(claims["sub"], str):
+            raise HTTPException(401, "invalid token claims", headers={"WWW-Authenticate": "Bearer"})
+        return User(user_id=claims["sub"], role=claims["role"])
+
+    Auth = Annotated[User, Depends(current_user)]
+
+    def require_officer(user: Auth) -> User:
+        if user.role != "officer":
+            raise HTTPException(403, "Compliance Officer role required")
+        return user
+
+    Officer = Annotated[User, Depends(require_officer)]
+
+    def visible_case(case_id: str, user: User) -> PipelineResult:
+        """Analysts see only the cases they drafted; officers see all. Others look like 404."""
+        result = store.get(case_id)
+        if result is None or (user.role != "officer" and result.draft.drafted_by != user.user_id):
+            raise HTTPException(404, "case not found")
+        return result
+
+    @app.exception_handler(Exception)
+    async def unexpected(_: Request, exc: Exception) -> JSONResponse:
+        return JSONResponse({"detail": f"internal error: {type(exc).__name__}"}, status_code=502)
+
+    # ------------------------------------------------------------------ public
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    if mock_issuer:
+
+        @app.post("/auth/mock-token")
+        def mock_token(body: MockTokenRequest) -> dict[str, Any]:
+            """Mock OIDC issuer for the demo. Officer actions still need a listed officer id."""
+            return {
+                "access_token": issue_token(secret, body.user_id, body.role),
+                "token_type": "bearer",
+                "expires_in": TOKEN_TTL_S,
+            }
+
+    # ------------------------------------------------------------------ ledger views
+    @app.get("/findings")
+    def findings(_: Auth) -> list[dict[str, Any]]:
+        return [asdict(f) for f in get_report().findings]
+
+    @app.get("/screening")
+    def screening(_: Auth) -> list[dict[str, Any]]:
+        return [asdict(h) for h in get_report().screening_hits]
+
+    @app.get("/transactions")
+    def transactions(_: Auth) -> list[dict[str, Any]]:
+        return get_report().transactions  # masked copies only
+
+    # ------------------------------------------------------------------ cases
+    @app.post("/cases", status_code=201)
+    def create_case(body: CaseRequest, user: Auth) -> dict[str, Any]:
+        try:
+            result = pipeline.run(body.account_id, user.user_id)
+        except SARError as exc:
+            raise HTTPException(400, str(exc))
+        store.add(result)
+        return _case_view(result, store)
+
+    @app.get("/cases")
+    def list_cases(user: Auth) -> list[dict[str, Any]]:
+        results = [
+            r for r in store.all() if user.role == "officer" or r.draft.drafted_by == user.user_id
+        ]
+        return [_case_view(r, store) for r in results]
+
+    @app.get("/cases/{case_id}")
+    def get_case(case_id: str, user: Auth) -> dict[str, Any]:
+        return _case_view(visible_case(case_id, user), store)
+
+    def review(case_id: str, officer: User, action) -> dict[str, Any]:
+        result = visible_case(case_id, officer)
+        try:
+            action(result)
+        except SARPermissionError as exc:
+            raise HTTPException(403, str(exc))
+        except SARStateError as exc:
+            raise HTTPException(409, str(exc))
+        except SARError as exc:
+            raise HTTPException(400, str(exc))
+        return _case_view(result, store)
+
+    @app.post("/cases/{case_id}/edit")
+    def edit_case(case_id: str, body: EditRequest, officer: Officer) -> dict[str, Any]:
+        return review(case_id, officer, lambda r: r.assistant.edit(r.draft, officer.user_id, body.narrative))
+
+    @app.post("/cases/{case_id}/approve")
+    def approve_case(case_id: str, officer: Officer) -> dict[str, Any]:
+        return review(case_id, officer, lambda r: r.assistant.approve(r.draft, officer.user_id))
+
+    @app.post("/cases/{case_id}/reject")
+    def reject_case(case_id: str, officer: Officer) -> dict[str, Any]:
+        return review(case_id, officer, lambda r: r.assistant.approve(r.draft, officer.user_id, decision=False))
+
+    @app.post("/cases/{case_id}/file")
+    def file_case(case_id: str, user: Auth) -> dict[str, Any]:
+        """FR-06: 403 unless a Compliance Officer has approved the draft. Internal record only."""
+        result = visible_case(case_id, user)
+        if user.role != "officer" or user.user_id not in officers or result.draft.status != "approved":
+            raise HTTPException(403, "filing requires Compliance Officer approval")
+        with audit_span(
+            "sar.file", case_id=result.case_id, actor=user.user_id, account_id=result.account_id
+        ):
+            if not store.mark_filed(case_id, user.user_id):
+                raise HTTPException(409, "case is already filed")
+        return _case_view(result, store)
+
+    @app.delete("/cases/{case_id}")
+    def erase_case(case_id: str, officer: Officer) -> dict[str, str]:
+        """Erase route for case data (guardrail #11, DPDP/GDPR)."""
+        with audit_span("case.erase", case_id=case_id, actor=officer.user_id):
+            if not store.erase(case_id):
+                raise HTTPException(404, "case not found")
+        return {"status": "erased", "case_id": case_id}
+
+    @app.get("/cases/{case_id}/export")
+    def export_case(case_id: str, user: Auth) -> dict[str, str]:
+        result = visible_case(case_id, user)
+        try:
+            text = result.assistant.export(result.draft)
+        except SARError as exc:
+            raise HTTPException(403, str(exc))
+        return {"case_id": case_id, "text": text}
+
+    # ------------------------------------------------------------------ customer onboarding (KYC)
+    watchlist = load_watchlist()
+    watch_photos = {e.entity_id: (DATA_DIR / e.photo_file).read_bytes() for e in watchlist}
+    image_enabled = os.getenv("IMAGE_SCREENING_ENABLED", "").lower() == "true"
+    onboarding: dict[str, dict[str, Any]] = {}
+    onboarding_lock = threading.Lock()
+
+    def onboard_view(rec: dict[str, Any]) -> dict[str, Any]:
+        intake = rec["intake"]
+        return {
+            "id": rec["id"],
+            "owner": rec["owner"],
+            "customer": {
+                "full_name": intake.full_name,
+                "mobile": intake.mobile_masked,  # masked at intake; the raw number is never kept
+                "address": intake.address,
+                "country": intake.country,
+                "document_type": intake.document_type,
+                "issuing_country": intake.issuing_country,
+                "document_expiry": intake.document_expiry,
+                "kyc_status": intake.kyc_status,
+            },
+            "result": rec["result"].as_dict(),
+            "photo_stored": rec["photo"] is not None,
+            "decision": rec["decision"],
+        }
+
+    def visible_onboarding(kyc_id: str, user: User) -> dict[str, Any]:
+        with onboarding_lock:
+            rec = onboarding.get(kyc_id)
+        if rec is None or (user.role != "officer" and rec["owner"] != user.user_id):
+            raise HTTPException(404, "onboarding record not found")
+        return rec
+
+    @app.post("/onboarding/screen", status_code=201)
+    def onboarding_screen(
+        user: Auth,
+        full_name: str = Form(...),
+        mobile: str = Form(""),
+        address: str = Form(""),
+        country: str = Form(""),
+        document_type: str = Form("other"),
+        issuing_country: str = Form(""),
+        document_expiry: str = Form(""),
+        kyc_status: str = Form("pending"),
+        photo: UploadFile | None = File(None),
+    ) -> dict[str, Any]:
+        """Screen one customer profile. Each attribute is screened independently; any alert needs a human."""
+        try:
+            intake = validate_intake(
+                {
+                    "full_name": full_name, "mobile": mobile, "address": address, "country": country,
+                    "document_type": document_type, "issuing_country": issuing_country,
+                    "document_expiry": document_expiry, "kyc_status": kyc_status,
+                }
+            )
+            photo_bytes = None
+            if photo is not None and photo.filename:
+                raw = photo.file.read(MAX_PHOTO_BYTES + 1)
+                photo_bytes = sanitize_photo(raw)
+        except KycInputError as exc:
+            raise HTTPException(422, str(exc))
+
+        kyc_id = f"kyc-{uuid.uuid4().hex[:12]}"
+        image = None
+        if photo_bytes is not None and image_enabled:
+            image_router = getattr(pipeline.drafter, "router", None) or LLMRouter()
+            image = screen_face(
+                photo_bytes, watchlist, watch_photos, image_router, actor=user.user_id, case_id=kyc_id
+            )
+        result = screen_profile(intake, watchlist, image=image)
+
+        hit_count = sum(len(a.matches) for a in result.attributes)
+        with audit_span("kyc.screen", case_id=kyc_id, actor=user.user_id, alert=result.alert, hit_count=hit_count):
+            rec = {
+                "id": kyc_id,
+                "owner": user.user_id,
+                "intake": intake,
+                "photo": photo_bytes,
+                "result": result,
+                "decision": None,
+            }
+            with onboarding_lock:
+                onboarding[kyc_id] = rec
+        return onboard_view(rec)
+
+    @app.get("/onboarding")
+    def list_onboarding(user: Auth) -> list[dict[str, Any]]:
+        with onboarding_lock:
+            recs = list(onboarding.values())
+        return [onboard_view(r) for r in recs if user.role == "officer" or r["owner"] == user.user_id]
+
+    @app.get("/onboarding/{kyc_id}")
+    def get_onboarding(kyc_id: str, user: Auth) -> dict[str, Any]:
+        return onboard_view(visible_onboarding(kyc_id, user))
+
+    @app.post("/onboarding/{kyc_id}/decision")
+    def decide_onboarding(kyc_id: str, body: DecisionRequest, officer: Officer) -> dict[str, Any]:
+        """Officer decision on an alert. ``clear`` or ``escalate``; neither accepts or rejects the customer."""
+        rec = visible_onboarding(kyc_id, officer)
+        with audit_span("kyc.decision", case_id=kyc_id, actor=officer.user_id, decision=body.decision):
+            with onboarding_lock:
+                if rec["decision"] is not None:
+                    raise HTTPException(409, "decision already recorded")
+                rec["decision"] = {"decision": body.decision, "by": officer.user_id}
+        return onboard_view(rec)
+
+    @app.delete("/onboarding/{kyc_id}")
+    def erase_onboarding(kyc_id: str, officer: Officer) -> dict[str, str]:
+        """Erase the profile and photo (guardrail #11, DPDP/GDPR)."""
+        visible_onboarding(kyc_id, officer)
+        with audit_span("kyc.erase", case_id=kyc_id, actor=officer.user_id):
+            with onboarding_lock:
+                onboarding.pop(kyc_id, None)
+        return {"status": "erased", "id": kyc_id}
+
+    return app

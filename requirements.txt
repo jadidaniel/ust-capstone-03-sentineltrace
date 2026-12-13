@@ -11,3 +11,6 @@ opentelemetry-sdk
 jsonschema
 langgraph
 pyyaml
+PyJWT
+python-multipart
+Pillow

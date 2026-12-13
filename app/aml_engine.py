@@ -137,6 +137,11 @@ def detect_velocity(con: duckdb.DuckDBPyConnection) -> list[Finding]:
     ]
 
 
+def similarity(folded_a: str, folded_b: str) -> float:
+    """Shared name score: 1.0 for an exact (already casefolded) match, else a sequence ratio."""
+    return 1.0 if folded_a == folded_b else SequenceMatcher(None, folded_a, folded_b).ratio()
+
+
 def resolve_threshold(threshold: float | None = None) -> float:
     """Explicit value, else SANCTIONS_MATCH_THRESHOLD, else the default. Must be in (0, 1]."""
     value = threshold if threshold is not None else float(os.getenv("SANCTIONS_MATCH_THRESHOLD") or NEAR_MATCH_RATIO)
@@ -159,7 +164,7 @@ def screen_hits(con: duckdb.DuckDBPyConnection, threshold: float | None = None) 
             continue
         best_name, best_score = "", 0.0
         for display, folded in names:
-            score = 1.0 if key == folded else SequenceMatcher(None, key, folded).ratio()
+            score = similarity(key, folded)
             if score > best_score:
                 best_name, best_score = display, score
         if best_name and best_score >= threshold:
