@@ -49,6 +49,12 @@ Guardrails: **one registry, PRD numbering.** `app/guardrails/prd_registry.py` ho
 - **Not ported:** the contract (`contract/schemas.py`, `docs/API_CONTRACT.md`, `docs/openapi.json`), `ui/mock_api.py`, the feature `api_client.py`, and the red-team/eval-gate tests. The feature UI targets `/cases/{id}/investigate`, `/decision` and `/audit`; this API has `POST /cases`, `/edit`, `/approve`, `/reject`. Decision pending: adapt the client to these routes (recommended) or add the routes and an audit endpoint to `app/api.py`.
 - Next: bring over the red-team suite and eval gate (step 4 below), plus an audit-trail view.
 
+## Remaining-tasks pass (2026-12-13, uncommitted)
+- **Guardrails wired:** P02 circuit breaker in `llm_router` (`call_with_fallback`), `provider_label` (`claude` / `ollama_fallback`) next to the unchanged `provider`/`fallback_used`, ZDR header on Claude calls (header name `X-Zero-Data-Retention` is a placeholder: confirm with the provider), `app/guardrails/startup.py` `run_startup_checks()` (P03 private endpoints, P15 MCP scan) called from `create_app`. `STARTUP_GUARDS=warn` by default; `enforce` refuses to start while P15 hashes are unpinned. `OLLAMA_INTERNAL_HOSTS=ollama` is needed for the compose Ollama host.
+- **FR-02:** findings carry `timestamps` (one per txn_id); `/findings` adds first/last. **Audit:** `GET /cases/{id}/audit` and an Audit trail section in the UI; events are in memory only (200 per case, 5000 cases) and are not removed by the erase route.
+- **FR-09:** OTel collector service in `docker-compose.prod.yml` (`policies/otel-collector.yaml`, debug exporter only) and `opentelemetry-exporter-otlp-proto-http` pinned in `requirements.txt`. Not run: no Docker; confirm the image tag, the PyPI pin and that spans arrive with case id and actor.
+- **Still open:** red-team suite and eval gate (a first attempt was blocked by the organisation's Zscaler AI Guard, nothing written; tests live on `feature-ui-initial`), MCP hash pinning, P01 virtual keys, P09 account check, persistence, model-string decision, Docker run, live ACC-9042 timing and failover runs.
+
 ## Next steps (suggested order)
 1. ~~Run `pytest` and commit the work~~ **Done 2026-12-13**: offline `pytest` gives 552 passed, 3 deselected (554 after step 2). The work is committed (`d65a787`) and sits on `feat-sentineltrace-kyc-ui`.
 2. Browser walk-through of the Streamlit screens (SAR drafts and KYC), which has only been tested with AppTest and curl. Live drafting and image screening are regression-phase items.

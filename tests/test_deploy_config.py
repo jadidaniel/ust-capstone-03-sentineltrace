@@ -82,7 +82,7 @@ def test_squid_allowlist_matches_the_application_allowlist():
 
 
 def test_third_party_images_are_pinned_to_a_version():
-    for name in ("ingress", "egress-proxy", "ollama"):
+    for name in ("ingress", "egress-proxy", "ollama", "otel-collector"):
         image = SERVICES[name]["image"]
         assert ":" in image and not image.endswith((":latest", ":stable")), image
 
@@ -104,3 +104,38 @@ def test_requirements_cover_the_runtime_stack():
         "langgraph", "opentelemetry-sdk", "opentelemetry-api", "jsonschema", "pyyaml", "duckdb", "streamlit",
         "fastapi", "uvicorn", "pyjwt", "httpx",
     } <= packages
+
+
+def test_otel_collector_is_internal_only_pinned_and_non_root():
+    """FR-09: the collector receives the API's spans and nothing leaves the stack (#16, #17)."""
+    collector = SERVICES["otel-collector"]
+    assert not collector["image"].endswith((":latest", ":stable")) and ":" in collector["image"]
+    assert collector["networks"] == ["internal"]
+    assert "ports" not in collector and "expose" not in collector
+    assert collector["user"] == "10001:10001"
+    assert collector["read_only"] is True
+    assert collector["cap_drop"] == ["ALL"]
+    assert "no-new-privileges:true" in collector["security_opt"]
+    assert "./policies/otel-collector.yaml:/etc/otelcol/config.yaml:ro" in collector["volumes"]
+    assert "env_file" not in collector
+
+
+def test_collector_config_receives_otlp_http_and_has_no_external_exporter():
+    config = yaml.safe_load((ROOT / "policies" / "otel-collector.yaml").read_text(encoding="utf-8-sig"))
+    assert "http" in config["receivers"]["otlp"]["protocols"]
+    assert set(config["exporters"]) <= {"debug", "file"}  # no otlp/otlphttp/http sink
+    pipeline = config["service"]["pipelines"]["traces"]
+    assert "otlp" in pipeline["receivers"]
+    assert pipeline["exporters"] and set(pipeline["exporters"]) <= {"debug", "file"}
+
+
+def test_api_exports_spans_to_the_collector_without_the_proxy():
+    env = SERVICES["api"]["environment"]
+    assert env["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://otel-collector:4318"
+    assert "otel-collector" in env["NO_PROXY"]  # span export must not detour through the egress proxy
+    assert "otel-collector" in SERVICES["api"]["depends_on"]
+
+
+def test_otlp_exporter_is_pinned_in_requirements():
+    lines = (ROOT / "requirements.txt").read_text(encoding="utf-8-sig").splitlines()
+    assert any(re.fullmatch(r"opentelemetry-exporter-otlp-proto-http==\S+", line.strip()) for line in lines)

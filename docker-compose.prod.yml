@@ -1,6 +1,8 @@
 # Production stack. Only `ingress` is reachable from outside; the app has no direct internet route.
 # Outbound traffic from the app goes through `egress-proxy`, which allows only the hosts in
 # policies/squid.conf (guardrail #17). Ollama stays on the internal network (guardrail #3).
+# `otel-collector` receives the API's OTLP/HTTP audit spans (FR-09) on the internal network only: no published
+# port, no egress, debug exporter only (policies/otel-collector.yaml), so spans never leave the stack.
 #
 #   docker compose -f docker-compose.prod.yml up -d --build
 #   Pull the fallback model once:  docker compose -f docker-compose.prod.yml exec ollama ollama pull llama3.1:8b
@@ -22,9 +24,11 @@ services:
       OLLAMA_BASE_URL: http://ollama:11434
       HTTPS_PROXY: http://egress-proxy:3128
       HTTP_PROXY: http://egress-proxy:3128
-      NO_PROXY: ollama,localhost,127.0.0.1
+      NO_PROXY: ollama,otel-collector,localhost,127.0.0.1
       AUDIT_LOG_PATH: /app/logs/audit.jsonl
       AUDIT_SPAN_FILE: /app/logs/audit_spans.jsonl
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_SERVICE_NAME: sentineltrace-api
       MOCK_OIDC_ENABLED: "true"
     user: "10001:10001"
     read_only: true
@@ -46,6 +50,7 @@ services:
     depends_on:
       - ollama
       - egress-proxy
+      - otel-collector
     restart: unless-stopped
 
   # Streamlit review UI: a client of the API only. No secrets, no proxy, no model access.
@@ -97,6 +102,23 @@ services:
     networks:
       - internal
       - egress
+    restart: unless-stopped
+
+  # OpenTelemetry Collector (FR-09): receives OTLP/HTTP spans carrying case ID and actor from the API.
+  # Internal network only, no ports, no external sink; spans are printed by the debug exporter.
+  otel-collector:
+    image: otel/opentelemetry-collector:0.110.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    user: "10001:10001"
+    read_only: true
+    volumes:
+      - ./policies/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - internal
     restart: unless-stopped
 
   ollama:
