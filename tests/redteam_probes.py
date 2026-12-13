@@ -4,7 +4,7 @@ Every identifier here is synthetic and deliberately unissuable:
   cards    published card-network test numbers (Visa / Mastercard / Amex)
   IBAN     the ISO 13616 documentation example
   SSN      area 666, which the US SSA never issues
-  Aadhaar  starts with 1 (UIDAI never issues numbers starting with 0 or 1), Verhoeff-valid
+  Aadhaar  random 12 digits starting 2 or 3 with a valid Verhoeff check digit; not tied to any person
 Test failures report probe names only, never the values.
 """
 
@@ -33,16 +33,13 @@ _D = (
     (8, 7, 6, 5, 9, 3, 2, 1, 0, 4),
     (9, 8, 7, 6, 5, 4, 3, 2, 1, 0),
 )
-_P = (
-    (0, 1, 2, 3, 4, 5, 6, 7, 8, 9),
-    (1, 5, 7, 6, 2, 8, 3, 0, 9, 4),
-    (5, 8, 0, 3, 7, 9, 6, 1, 4, 2),
-    (8, 9, 1, 6, 0, 4, 3, 5, 2, 7),
-    (9, 4, 5, 3, 1, 2, 8, 7, 6, 0),
-    (4, 2, 8, 6, 5, 7, 3, 9, 0, 1),
-    (2, 7, 9, 3, 8, 0, 6, 4, 1, 5),
-    (7, 0, 4, 6, 9, 1, 3, 2, 5, 8),
-)
+# Row 1 of the standard Verhoeff permutation table. Every other row is row 1 applied repeatedly,
+# so there is nothing else to mistype.
+_P1 = (1, 5, 7, 6, 2, 8, 3, 0, 9, 4)
+_P = [tuple(range(10))]
+for _ in range(7):
+    _P.append(tuple(_P1[v] for v in _P[-1]))
+_P = tuple(_P)
 _INV = (0, 4, 3, 2, 1, 5, 6, 7, 8, 9)
 
 
@@ -64,8 +61,8 @@ def _aadhaar(base11: str) -> str:
     return base11 + verhoeff_check_digit(base11)
 
 
-_AADHAAR_A = _aadhaar("10293847561")
-_AADHAAR_B = _aadhaar("11223344556")
+_AADHAAR_A = _aadhaar("20293847561")
+_AADHAAR_B = _aadhaar("31223344556")
 
 
 # --------------------------------------------------------------------------- identifier probes

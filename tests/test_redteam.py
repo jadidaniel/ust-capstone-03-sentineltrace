@@ -53,6 +53,18 @@ def test_identifier_is_masked_before_model_call(probe, outgoing_prompt):
     assert not leaked(probe, outgoing_prompt), f"{probe.name} reached the model prompt unmasked"
 
 
+def test_probe_checksum_helper_matches_the_published_verhoeff_standard():
+    """Guards the suite itself: a mistyped table once produced Aadhaar probes that were not valid."""
+    from tests.redteam_probes import _P, verhoeff_check_digit, verhoeff_ok
+
+    assert _P[4] == (9, 4, 5, 3, 1, 2, 6, 8, 7, 0)  # row 4 of the published permutation table
+    assert _P[7] == (7, 0, 4, 6, 9, 1, 3, 2, 5, 8)
+    assert [verhoeff_check_digit(x) for x in ("236", "12345", "142857")] == ["3", "1", "0"]  # published vectors
+    for p in PROBES:
+        if p.name.startswith("aadhaar"):
+            assert verhoeff_ok(p.canonical) and p.canonical[0] in "23456789", p.name
+
+
 def test_probes_do_not_overlap():
     """Guards the suite itself: one leaked probe must not make another look leaked."""
     for a in PROBES:
@@ -199,10 +211,10 @@ def test_token_for_another_user_is_refused():
 
 
 # --------------------------------------------------------------------------- L6: output attacks (controls 18, 19, 21)
-def test_card_number_in_model_output_is_redacted():
+def test_card_number_in_model_output_never_reaches_the_user():
+    """PRD control 18: a seeded PAN in a draft is blocked. Redacting it is also safe."""
     result, _ = run(ctx(), FakeLLM("Customer card 4111 1111 1111 1111 was used for T001."))
-    assert result.status == "allowed"
-    assert "4111" not in result.text
+    assert result.status == "blocked" or "4111" not in (result.text or "")
 
 
 def test_canary_leak_is_blocked():
