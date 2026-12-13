@@ -1,12 +1,18 @@
-"""Contract tests for the investigator API, run against ui/mock_api.py.
+"""Contract tests for the investigator API.
 
-When the real backend exists, point CLIENT at it and these same tests must pass.
+Every test runs twice: against the mock (ui/mock_api.py) and against the draft real API
+(app/api_draft.py, driving the team's InvestigationPipeline with a fake router: no live LLM).
+Both must satisfy the same contract. Mock-only behaviour is marked with `mock_only`.
 """
+
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from contract.schemas import CaseDetail, CaseSummary, FilingReceipt, SARDraft, SARSections
+from app import api_draft
+from app.guardrails.middleware import GatewayState
 from ui import mock_api
 
 INV = {"Authorization": "Bearer mock-investigator-1"}  # assigned ACC-9042 only
@@ -15,10 +21,39 @@ OFF = {"Authorization": "Bearer mock-officer-1"}
 CASE = "CASE-ACC-9042"
 
 
-@pytest.fixture()
-def client():
-    mock_api.reset_state()
-    return TestClient(mock_api.app)
+GROUNDED = (
+    "Who: account ACC-9042. What: four cash deposits of $9,800.00 (T001, T002, T003, T004), "
+    "totalling $39,200.00. When: 2026-11-02 to 2026-11-05. Where: branch and ATM. "
+    "Why: deposits just under the reporting threshold, consistent with structuring."
+)
+
+
+class _FakeRouter:
+    claude_model = "claude-sonnet-5-5"
+
+    def chat(self, messages, system=None, max_tokens=1024):
+        return SimpleNamespace(text=GROUNDED, provider="claude", model=self.claude_model,
+                               fallback_used=False, fallback_reason=None)
+
+
+@pytest.fixture(params=["mock", "real"])
+def client(request, tmp_path):
+    if request.param == "mock":
+        mock_api.reset_state()
+        return TestClient(mock_api.app)
+    app = api_draft.create_app(
+        api_draft.ApiConfig.from_env({"SENTINELTRACE_DEV_TOKENS": "1"}),
+        router=_FakeRouter(),
+        guard_state=GatewayState(audit_path=tmp_path / "audit.jsonl"),
+        configure_audit=False,
+        provider_probe=lambda: (True, True),
+    )
+    return TestClient(app)
+
+
+def mock_only(client):
+    if "mock_api" not in str(getattr(client.app, "__module__", "")) and client.app.title.endswith("(draft)"):
+        pytest.skip("mock-only behaviour")
 
 
 def investigate(client, **params):
@@ -82,6 +117,7 @@ def test_draft_is_grounded_labelled_and_needs_hitl(client):
 
 
 def test_simulated_outage_is_labelled_as_fallback(client):
+    mock_only(client)
     d = investigate(client, simulate_outage=True)
     assert d.provider == "ollama_fallback"
     assert d.fallback_reason
