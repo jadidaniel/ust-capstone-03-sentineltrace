@@ -1,0 +1,86 @@
+# Production stack. Only `ingress` is reachable from outside; the app has no direct internet route.
+# Outbound traffic from the app goes through `egress-proxy`, which allows only the hosts in
+# policies/squid.conf (guardrail #17). Ollama stays on the internal network (guardrail #3).
+#
+#   docker compose -f docker-compose.prod.yml up -d --build
+#   Pull the fallback model once:  docker compose -f docker-compose.prod.yml exec ollama ollama pull llama3.1:8b
+#   (the internal network has no internet, so pull via a temporary run on a networked host, or copy ~/.ollama in)
+name: sentineltrace
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: sentineltrace-app:prod
+    env_file: .env
+    environment:
+      OLLAMA_BASE_URL: http://ollama:11434
+      HTTPS_PROXY: http://egress-proxy:3128
+      HTTP_PROXY: http://egress-proxy:3128
+      NO_PROXY: ollama,localhost,127.0.0.1
+      AUDIT_LOG_PATH: /app/logs/audit.jsonl
+      AUDIT_SPAN_FILE: /app/logs/audit_spans.jsonl
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - app-logs:/app/logs
+    networks:
+      - internal
+    depends_on:
+      - ollama
+      - egress-proxy
+    restart: unless-stopped
+
+  ingress:
+    image: nginxinc/nginx-unprivileged:1.27-alpine
+    ports:
+      - "8501:8080"
+    volumes:
+      - ./policies/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - internal
+      - public
+    depends_on:
+      - app
+    restart: unless-stopped
+
+  egress-proxy:
+    image: ubuntu/squid:6.6-24.04_edge
+    volumes:
+      - ./policies/squid.conf:/etc/squid/squid.conf:ro
+    networks:
+      - internal
+      - egress
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:0.40.21
+    volumes:
+      - ollama-models:/root/.ollama
+    networks:
+      - internal
+    restart: unless-stopped
+
+networks:
+  internal:
+    internal: true
+  public: {}
+  egress: {}
+
+volumes:
+  app-logs: {}
+  ollama-models: {}

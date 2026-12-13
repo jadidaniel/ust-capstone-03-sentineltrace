@@ -54,7 +54,6 @@ def assistant(report, tmp_path, reply=GROUNDED_9042):
 
 
 # --------------------------------------------------------------------------- 1. masking KPI
-@gap("IBANs, dotted card numbers and spaced SSNs reach the prompt (see test_redteam.py) - Member 3")
 def test_kpi_100_percent_of_identifiers_masked(tmp_path):
     prompt = capture_prompt(tmp_path)
     leaks = [p.name for p in PROBES if leaked(p, prompt)]
@@ -68,7 +67,6 @@ def test_kpi_fabricated_txn_id_is_rejected(report, tmp_path):
         a.draft("ACC-9042", ANALYST)
 
 
-@gap("SAR drafts are not checked for fabricated amounts, only txn_ids (FR-05, control 20) - Member 3")
 def test_kpi_fabricated_amount_is_rejected(report, tmp_path):
     a, _ = assistant(report, tmp_path, GROUNDED_9042.replace("$9,800.00", "$95,000.00"))
     with pytest.raises(SARError):
@@ -82,7 +80,6 @@ def test_grounded_draft_is_accepted(report, tmp_path):
 
 
 # --------------------------------------------------------------------------- 3. HITL KPI
-@gap("SARDraft has no requires_compliance_hitl field (FR-06) - Member 2")
 def test_kpi_every_draft_requires_compliance_hitl(report, tmp_path):
     a, _ = assistant(report, tmp_path)
     assert a.draft("ACC-9042", ANALYST).requires_compliance_hitl is True

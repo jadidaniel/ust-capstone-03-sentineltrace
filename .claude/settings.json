@@ -1,0 +1,39 @@
+{
+  "permissions": {
+    "deny": [
+      "mcp__ledger_db__write_query",
+      "mcp__ledger_db__create_table",
+      "mcp__ledger_db__append_insight",
+      "mcp__aml_policies__write_file",
+      "mcp__aml_policies__edit_file",
+      "mcp__aml_policies__move_file",
+      "mcp__aml_policies__create_directory"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__ledger_db__.*|mcp__aml_policies__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python",
+            "args": ["${CLAUDE_PROJECT_DIR}/scripts/mask_pci_pii.py"]
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "mcp__ledger_db__.*|mcp__aml_policies__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python",
+            "args": ["${CLAUDE_PROJECT_DIR}/scripts/audit_tool_call.py"]
+          }
+        ]
+      }
+    ]
+  }
+}
