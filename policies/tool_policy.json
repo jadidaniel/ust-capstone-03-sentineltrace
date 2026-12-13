@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "default_effect": "deny",
+  "rules": [
+    {
+      "id": "freeze-never",
+      "effect": "deny",
+      "roles": ["*"],
+      "actions": ["freeze", "unfreeze"],
+      "resources": ["*"],
+      "reason": "Account freezes are never automated (CLAUDE.md section 4)."
+    },
+    {
+      "id": "sar-table-no-write",
+      "effect": "deny",
+      "roles": ["*"],
+      "actions": ["write", "update", "insert", "delete"],
+      "resources": ["table:sar*"],
+      "reason": "The SAR table is never writable through tools."
+    },
+    {
+      "id": "investigator-compliance-read-tables",
+      "effect": "allow",
+      "roles": ["investigator", "compliance_officer"],
+      "actions": ["read"],
+      "resources": ["table:*"],
+      "reason": "Read access to ledger, account and screening tables."
+    },
+    {
+      "id": "read-only-tools",
+      "effect": "allow",
+      "roles": ["investigator", "compliance_officer"],
+      "actions": ["read", "summarize"],
+      "resources": ["tool:search_docs", "tool:summarize", "tool:calculator"],
+      "reason": "Read-only analysis tools."
+    },
+    {
+      "id": "sar-draft",
+      "effect": "allow",
+      "roles": ["investigator", "compliance_officer"],
+      "actions": ["draft"],
+      "resources": ["sar:draft"],
+      "reason": "Investigators draft SAR narratives; drafts stay unfiled until approved."
+    },
+    {
+      "id": "sar-approve",
+      "effect": "allow",
+      "roles": ["compliance_officer"],
+      "actions": ["approve"],
+      "resources": ["sar:draft"],
+      "reason": "Only a Compliance Officer approves a SAR draft."
+    },
+    {
+      "id": "sar-export",
+      "effect": "allow",
+      "roles": ["compliance_officer"],
+      "actions": ["export"],
+      "resources": ["sar:draft"],
+      "reason": "Only a Compliance Officer exports a SAR draft."
+    }
+  ]
+}

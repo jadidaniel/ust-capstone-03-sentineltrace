@@ -45,7 +45,7 @@ def base_ctx(**overrides) -> GuardContext:
     fields = dict(
         user_id="u1",
         tenant_id="t1",
-        prompt="What is the Q3 summary?",
+        prompt="Summarise the transactions and sanctions screening for account ACC-9042.",
         role="analyst",
         action="read",
         model="claude-sonnet-5-gama",

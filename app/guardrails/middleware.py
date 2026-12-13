@@ -580,6 +580,17 @@ RESPONSE_CONTROLS = tuple(c for c in CONTROLS if c.phase == "response")
 
 
 # --------------------------------------------------------------------------- pipeline
+def _pipeline_controls() -> tuple[tuple[Control, ...], tuple[Control, ...]]:
+    """Request and response controls in run order.
+
+    PRD controls (P-ids) are imported lazily because prd_registry imports this module.
+    P18 and P19 run before C20 redaction, so a seeded PAN is blocked rather than masked.
+    """
+    from app.guardrails.prd_registry import PRD_REQUEST_CONTROLS, PRD_RESPONSE_CONTROLS
+
+    return REQUEST_CONTROLS + PRD_REQUEST_CONTROLS, PRD_RESPONSE_CONTROLS + RESPONSE_CONTROLS
+
+
 class GuardrailPipeline:
     """Runs all controls around one LLM call.
 
@@ -593,7 +604,8 @@ class GuardrailPipeline:
     def run(self, ctx: GuardContext, llm: Callable[[str, str], tuple[str, str]]) -> GuardrailResult:
         st = self.state
         try:
-            for control in REQUEST_CONTROLS:
+            request_controls, response_controls = _pipeline_controls()
+            for control in request_controls:
                 control.check(ctx, st)
             if ctx.requires_hitl:
                 self._audit(ctx, "pending_approval")
@@ -603,7 +615,7 @@ class GuardrailPipeline:
             user_text = f"{ctx.prompt}\n\n{ctx.context_block}" if ctx.context_block else ctx.prompt
             ctx.response, provider = llm(system, user_text)
 
-            for control in RESPONSE_CONTROLS:
+            for control in response_controls:
                 control.check(ctx, st)
         except GuardrailViolation as v:
             self._audit(ctx, "blocked", v.control_id)
