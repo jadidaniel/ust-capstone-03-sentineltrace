@@ -80,7 +80,8 @@ def _txn_document_text(txns: list[dict]) -> str:
 
 def _finding_document_text(findings: list[Finding]) -> str:
     return "\n".join(
-        f"typology: {f.typology} | severity: {f.severity} | txn_ids: {', '.join(f.txn_ids)} | {f.summary}"
+        f"typology: {f.typology} | severity: {f.severity} | txn_ids: {', '.join(f.txn_ids)} "
+        f"| timestamps: {', '.join(f.timestamps)} | {f.summary}"
         for f in findings
     )
 

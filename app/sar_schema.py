@@ -50,6 +50,7 @@ SAR_SCHEMA: dict[str, Any] = {
                     "typology": {"type": "string", "minLength": 1},
                     "severity": {"enum": ["low", "medium", "high"]},
                     "txn_ids": {"type": "array", "items": {"type": "string", "pattern": r"^T\d{3,}$"}},
+                    "timestamps": {"type": "array", "items": {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}"}},
                 },
             },
         },
@@ -125,7 +126,12 @@ def build_sar_payload(draft: Any, findings: list[Any], hits: list[Any]) -> dict[
         "narrative": {name: draft.sections[name] for name in SECTIONS if name in draft.sections},
         "cited_txn_ids": list(draft.cited_txn_ids),
         "findings": [
-            {"typology": f.typology, "severity": f.severity, "txn_ids": list(f.txn_ids)}
+            {
+                "typology": f.typology,
+                "severity": f.severity,
+                "txn_ids": list(f.txn_ids),
+                "timestamps": list(getattr(f, "timestamps", ())),
+            }
             for f in findings
         ],
         "screening_hits": [

@@ -86,6 +86,10 @@ class ApiClient:
     def export(self, case_id: str, officer_id: str) -> str:
         return self._call("GET", f"/cases/{case_id}/export", officer_id, "officer")["text"]
 
+    def audit(self, case_id: str, user: str, role: str) -> list[dict]:
+        """Audit events for a case: action, actor_id, timestamp, status."""
+        return self._call("GET", f"/cases/{case_id}/audit", user, role)
+
     # customer onboarding (KYC)
     def onboarding_screen(self, user: str, fields: dict[str, str], photo: tuple[str, bytes, str] | None = None) -> dict:
         token = self._token(user, "analyst")

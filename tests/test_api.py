@@ -223,3 +223,38 @@ def test_filing_and_erase_are_audited(client):
         reset_tracing()
     for name in ("sar.review", "sar.file", "case.erase"):
         assert spans[name].attributes["case.id"] == case_id and spans[name].attributes["actor.id"] == OFFICER
+
+
+# ------------------------------------------------------------------ FR-02 timestamps
+def test_findings_carry_ledger_timestamps(client):
+    findings = client.get("/findings", headers=auth(ANALYST, "analyst")).json()
+    structuring = next(f for f in findings if f["account_id"] == "ACC-9042" and f["typology"] == "structuring")
+    assert len(structuring["timestamps"]) == len(structuring["txn_ids"])
+    assert structuring["first_timestamp"] == "2026-11-02" == min(structuring["timestamps"])
+    assert structuring["last_timestamp"] == max(structuring["timestamps"])
+    assert all(f["timestamps"] and f["first_timestamp"] for f in findings)
+
+
+# ------------------------------------------------------------------ FR-09 audit trail
+def test_case_audit_trail_lists_events_for_owner_and_officer(client):
+    case = draft(client)
+    client.post(f"/cases/{case['case_id']}/approve", headers=auth(OFFICER, "officer"))
+    for who in (auth(ANALYST, "analyst"), auth(OFFICER, "officer")):
+        response = client.get(f"/cases/{case['case_id']}/audit", headers=who)
+        assert response.status_code == 200
+        events = response.json()
+        assert {"pipeline.investigate", "sar.draft", "sar.review"} <= {e["action"] for e in events}
+        for e in events:
+            assert set(e) == {"action", "actor_id", "timestamp", "status"}
+            assert e["status"] in ("ok", "error") and e["timestamp"].endswith("+00:00")
+        assert any(e["actor_id"] == ANALYST for e in events)
+    assert any(e["actor_id"] == OFFICER for e in events)
+    assert NARRATIVE[:30] not in str(events)
+
+
+def test_case_audit_trail_access_rules(client):
+    case = draft(client)
+    path = f"/cases/{case['case_id']}/audit"
+    assert client.get(path).status_code == 401
+    assert client.get(path, headers=auth("analyst-2", "analyst")).status_code == 404
+    assert client.get("/cases/nope/audit", headers=auth(OFFICER, "officer")).status_code == 404

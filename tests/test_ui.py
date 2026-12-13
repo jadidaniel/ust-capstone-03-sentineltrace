@@ -142,6 +142,21 @@ def test_officer_edit_approve_file_flow(app, api):
     assert case["filed"] is True and case["submitted_to_regulator"] is False
 
 
+def test_findings_table_shows_timestamps(app):
+    df = app.dataframe[0].value
+    assert {"First seen", "Last seen"} <= set(df.columns) and df["First seen"].astype(bool).all()
+
+
+def test_case_has_an_audit_trail_expander_with_readable_actions(app):
+    draft_9042(app)
+    assert not app.exception
+    assert any(e.label == "Audit trail" for e in app.expander)
+    trail = next(d.value for d in app.dataframe if "Action" in d.value.columns)
+    assert list(trail.columns) == ["Time (UTC)", "Action", "Actor", "Status"]
+    assert "SAR draft" in set(trail["Action"]) and "analyst-1" in set(trail["Actor"])
+    assert not any("_" in a or "." in a for a in trail["Action"])
+
+
 def test_ui_does_not_import_the_pipeline_or_a_model():
     source = UI.read_text(encoding="utf-8") + (UI.parent / "api_client.py").read_text(encoding="utf-8")
     for forbidden in ("app.agents", "app.llm_router", "import anthropic", "app.sar_assistant"):

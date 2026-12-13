@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+from collections import OrderedDict
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Mapping
 
@@ -25,6 +28,30 @@ DEFAULT_SPAN_FILE = "logs/audit_spans.jsonl"
 log = logging.getLogger(__name__)
 _provider: Any | None = None  # set by configure_tracing; None means use the global provider
 _span_file: Any | None = None  # handle opened by configure_from_env
+
+
+# In-process trail per case for ``GET /cases/{id}/audit``. Holds only action, actor, timestamp and
+# status (never attributes, prompts or narratives); bounded so it cannot grow without limit.
+MAX_TRAIL_CASES = 5000
+MAX_TRAIL_EVENTS = 200
+_trail: "OrderedDict[str, list[dict[str, str]]]" = OrderedDict()
+_trail_lock = threading.Lock()
+
+
+def _record(case_id: str, action: str, actor: str, timestamp: str, status: str) -> None:
+    with _trail_lock:
+        events = _trail.setdefault(case_id, [])
+        _trail.move_to_end(case_id)
+        events.append({"action": action, "actor_id": actor, "timestamp": timestamp, "status": status})
+        del events[:-MAX_TRAIL_EVENTS]
+        while len(_trail) > MAX_TRAIL_CASES:
+            _trail.popitem(last=False)
+
+
+def case_trail(case_id: str) -> list[dict[str, str]]:
+    """Audit events recorded for ``case_id`` in order: action, actor_id, timestamp (UTC ISO), status."""
+    with _trail_lock:
+        return [dict(e) for e in _trail.get(case_id, [])]
 
 
 def configure_tracing(exporter: Any, *, simple: bool = False) -> Any:
@@ -86,15 +113,23 @@ def _tracer() -> trace.Tracer:
 @contextmanager
 def audit_span(name: str, *, case_id: str, actor: str, **attrs: Any) -> Iterator[trace.Span]:
     """Open an audit span named ``name`` (e.g. ``tool.detect_structuring``, ``llm.chat``)."""
-    with _tracer().start_as_current_span(name) as span:
-        span.set_attribute("case.id", case_id)
-        span.set_attribute("actor.id", actor)
-        for key, value in attrs.items():
-            if isinstance(value, (str, bool, int, float)):
-                span.set_attribute(key, value)
-        try:
-            yield span
-        except Exception as exc:
-            span.set_status(Status(StatusCode.ERROR, type(exc).__name__))
-            span.set_attribute("error.type", type(exc).__name__)
-            raise
+    started = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    outcome = "ok"
+    try:
+        with _tracer().start_as_current_span(name) as span:
+            span.set_attribute("case.id", case_id)
+            span.set_attribute("actor.id", actor)
+            for key, value in attrs.items():
+                if isinstance(value, (str, bool, int, float)):
+                    span.set_attribute(key, value)
+            try:
+                yield span
+            except Exception as exc:
+                span.set_status(Status(StatusCode.ERROR, type(exc).__name__))
+                span.set_attribute("error.type", type(exc).__name__)
+                raise
+    except BaseException:
+        outcome = "error"
+        raise
+    finally:
+        _record(case_id, name, actor, started, outcome)

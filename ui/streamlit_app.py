@@ -98,6 +98,31 @@ def render_case(case: dict, client: ApiClient, officer_id: str) -> None:
         if officer_id and st.button("Erase case data", key=f"erase-{case_id}"):
             act(client.erase, case_id, officer_id)
 
+        with st.expander("Audit trail"):
+            try:
+                events = client.audit(case_id, officer_id or payload["drafted_by"], "officer" if officer_id else "analyst")
+            except (ApiError, httpx.HTTPError) as exc:
+                st.caption(f"Audit trail unavailable: {exc.detail if isinstance(exc, ApiError) else type(exc).__name__}")
+                events = []
+            if events:
+                st.dataframe(
+                    pd.DataFrame(
+                        [
+                            {
+                                "Time (UTC)": e["timestamp"],
+                                "Action": theme.nice(e["action"].replace(".", "_")),
+                                "Actor": e["actor_id"],
+                                "Status": theme.nice(e["status"]),
+                            }
+                            for e in events
+                        ]
+                    ),
+                    width="stretch",
+                    hide_index=True,
+                )
+            else:
+                st.caption("No audit events recorded.")
+
         with st.expander("Draft JSON (AI label and HITL flag)"):
             st.json(payload)
 
@@ -145,6 +170,8 @@ def main() -> None:
                             "Typology": theme.nice(f["typology"]),
                             "Severity": theme.nice(f["severity"]),
                             "Transactions": ", ".join(f["txn_ids"]),
+                            "First seen": f.get("first_timestamp", ""),
+                            "Last seen": f.get("last_timestamp", ""),
                             "Summary": f["summary"],
                         }
                         for f in findings

@@ -28,7 +28,8 @@ from pydantic import BaseModel, Field
 from app.agents import InvestigationPipeline
 from app.agents.pipeline import PipelineResult
 from app.aml_engine import DATA_DIR, AMLReport, analyze
-from app.audit import audit_span, configure_from_env
+from app.guardrails.startup import run_startup_checks
+from app.audit import audit_span, case_trail, configure_from_env
 from app.guardrails.middleware import GatewayState
 from app.kyc_image import screen_face
 from app.kyc_screening import (
@@ -146,6 +147,7 @@ def create_app(
         pipeline = InvestigationPipeline(router=LLMRouter(), officers=officers, guard_state=GatewayState())
 
     app = FastAPI(title="SentinelTrace API", docs_url=None, redoc_url=None)
+    app.state.startup_checks = run_startup_checks()  # P03 private endpoints, P15 MCP scan; STARTUP_GUARDS=enforce|warn
     store = CaseStore()
     ledger: dict[str, AMLReport] = {}
 
@@ -208,7 +210,7 @@ def create_app(
     # ------------------------------------------------------------------ ledger views
     @app.get("/findings")
     def findings(_: Auth) -> list[dict[str, Any]]:
-        return [asdict(f) for f in get_report().findings]
+        return [{**asdict(f), "first_timestamp": f.first_timestamp, "last_timestamp": f.last_timestamp} for f in get_report().findings]
 
     @app.get("/screening")
     def screening(_: Auth) -> list[dict[str, Any]]:
@@ -283,6 +285,12 @@ def create_app(
             if not store.erase(case_id):
                 raise HTTPException(404, "case not found")
         return {"status": "erased", "case_id": case_id}
+
+    @app.get("/cases/{case_id}/audit")
+    def case_audit(case_id: str, user: Auth) -> list[dict[str, str]]:
+        """Audit trail for a case (FR-09): action, actor_id, timestamp, status. No narratives or PII."""
+        visible_case(case_id, user)
+        return case_trail(case_id)
 
     @app.get("/cases/{case_id}/export")
     def export_case(case_id: str, user: Auth) -> dict[str, str]:
