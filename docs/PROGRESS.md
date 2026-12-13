@@ -1,13 +1,14 @@
 # SentinelTrace progress and handoff
 
 Read this first in a new session, then `docs/PRD.md` (requirements) and `CLAUDE.md` (rules).
-Last updated: 2026-12-13 (KYC onboarding screening added; FastAPI and Streamlit client built). Update the "Status", "Next steps" and "State of the repo" sections whenever you finish a step.
+Last updated: 2026-12-13 (step 1 done: offline suite verified at 552 passing; branch `feat-sentineltrace-kyc-ui` created from `main`, carries the KYC, FastAPI and Streamlit work). Update the "Status", "Next steps" and "State of the repo" sections whenever you finish a step.
 
 ## State of the repo
-- Branch `feat-ui-asistant` (local, created from `main` 35a1c3b, fast-forwarded to `37a142b` = `feat-graudrail-controls`). Not pushed.
+- Branch `feat-sentineltrace-kyc-ui` (local), created from `main` 35a1c3b with `feat-ui-asistant` merged in (fast-forward, tip `d65a787` "Add onboarding (KYC) screening, FastAPI service and Streamlit client"). Not pushed.
+- `feat-ui-asistant` is the earlier branch at `d65a787`; it tracks `upstream/feat-ui-asistant`. Left as is.
 - `feat-graudrail-controls` is pushed to `upstream` (`jadidaniel/ust-capstone-03-sentineltrace`) at `37a142b`; the tracking branch is `upstream/feat-graudrail-controls`.
 - Remotes: `origin` = fork `nagaust/ust-capstone-03-sentineltrace`; `upstream` = original `jadidaniel/ust-capstone-03-sentineltrace`.
-- **Everything built since `37a142b` is uncommitted** on `feat-ui-asistant`: `app/api.py`, `app/kyc_screening.py`, `app/kyc_image.py`, `app/sar_assistant.py` (edit, review gate, error subclasses), `app/llm_router.py` (image blocks), `app/aml_engine.py` (`similarity` helper), `ui/streamlit_app.py`, `ui/api_client.py`, `scripts/build_watchlist_data.py`, `data/watchlist_profiles.csv`, `data/watchlist_photos/`, the tests `tests/test_api.py`, `tests/test_kyc.py`, `tests/test_ui.py`, and the edits to the compose file, deploy and egress tests, `requirements.txt`, `docs/PRD.md`, `docs/PROGRESS.md`. Run `pytest`, then commit.
+- The KYC, FastAPI, Streamlit and related work is committed (`d65a787`); the working tree is clean apart from `.claude/worktrees/`.
 - `.claude/worktrees/` is a local artifact. It stays untracked and is never committed.
 - Git identity: Nagarajan C <nagarajancnair@gmail.com> (global config). Pushing to `upstream` needs the `nagarajancnair-ust` GitHub credentials: `git -c credential.https://github.com.username=nagarajancnair-ust push upstream <branch>`.
 - Offline tests: `.venv\Scripts\python.exe -m pytest` -> 552 pass (3 live tests deselected). Always run this before committing (CLAUDE.md rule).
@@ -41,7 +42,7 @@ Claude capabilities (PRD table): CLAUDE.md done; skills `aml-typology-check` + `
 Guardrails: the 24-control registry exists in `middleware.py` but its numbering/meaning **differs from the PRD table** (e.g. code C01 = request size, PRD #1 = OIDC). Not yet aligned. Partly covered by the new API: bearer JWT check (#1, `app/api.py`), erase routes (#11, case and onboarding), HITL filing gate (#14). Still missing vs PRD: virtual keys and ZDR header (#1, #3), ReBAC per assigned account (#9; analysts see only the cases and screenings they created), OBO token per tool call (#12), OPA/Cedar policy incl. freeze gate (#13), Docker egress/non-root verified at runtime (#16, #17), SIEM/go-live gate test (#24).
 
 ## Next steps (suggested order)
-1. Run `pytest` and commit the work on `feat-ui-asistant` (nothing in it has been committed yet).
+1. ~~Run `pytest` and commit the work~~ **Done 2026-12-13**: offline `pytest` gives 552 passed, 3 deselected. The work is committed (`d65a787`) and sits on `feat-sentineltrace-kyc-ui`.
 2. Browser walk-through of the Streamlit screens (SAR drafts and KYC), which has only been tested with AppTest and curl. Live drafting and image screening are regression-phase items.
 3. **Align the 24 controls with the PRD table**: renumber/re-spec `middleware.py` and `tests/test_guardrails_24.py`; add the missing controls above.
 4. **Release gate**: `tests/test_eval_gate.py` (PRD acceptance list) + a red-team suite capturing real prompts through the pipeline and asserting 0 unmasked identifiers; groundedness test set; timing check for ACC-9042; onboarding red-team set (alias, address-only, near names, unrelated names).
