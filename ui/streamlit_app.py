@@ -105,12 +105,14 @@ with st.sidebar:
         label_visibility="collapsed",
     )
 
-    st.subheader("Demo controls")
-    simulate_outage = st.toggle(
-        "Simulate Claude outage",
-        key="outage",
-        help="Mock API only: the draft is labelled as coming from the Ollama fallback.",
-    )
+    simulate_outage = False
+    if h.simulated:  # only the mock API can fake an outage; the real one ignores the flag
+        st.subheader("Demo controls")
+        simulate_outage = st.toggle(
+            "Simulate Claude outage",
+            key="outage",
+            help="Mock API only: the draft is labelled as coming from the Ollama fallback.",
+        )
 
 case: CaseDetail | None = call(api.case, case_id)
 if case is None:

@@ -84,6 +84,11 @@ def test_investigator_runs_investigation_but_cannot_decide(mock_backend):
     assert not labels & {"Approve", "Save edits & approve", "Reject", "File SAR"}
 
 
+def test_outage_toggle_is_shown_only_on_the_mock(mock_backend):
+    at = start()
+    assert bool(at.sidebar.toggle) == (mock_backend.backend == "mock")
+
+
 def test_simulated_outage_shows_fallback_badge(mock_backend):
     if mock_backend.backend != "mock":
         pytest.skip("the outage toggle only exists on the mock API")

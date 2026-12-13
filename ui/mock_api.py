@@ -213,7 +213,7 @@ def check_grounding(sections: SARSections, txns: list[dict], findings: list[Find
 # --------------------------------------------------------------------------- endpoints
 @app.get("/health", response_model=Health)
 def health() -> Health:
-    return Health(status="ok", claude_available=True, ollama_available=True)
+    return Health(status="ok", claude_available=True, ollama_available=True, simulated=True)
 
 
 @app.get("/cases", response_model=list[CaseSummary])

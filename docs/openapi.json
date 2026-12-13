@@ -691,6 +691,12 @@
           "ollama_available": {
             "type": "boolean",
             "title": "Ollama Available"
+          },
+          "simulated": {
+            "type": "boolean",
+            "title": "Simulated",
+            "description": "True only on the mock API (enables demo-only controls)",
+            "default": false
           }
         },
         "type": "object",

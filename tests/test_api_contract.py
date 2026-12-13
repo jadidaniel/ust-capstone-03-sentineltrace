@@ -80,6 +80,11 @@ def test_health_needs_no_token(client):
     assert client.get("/health").json()["status"] == "ok"
 
 
+def test_only_the_mock_reports_simulated(client):
+    is_mock = client.app.title != "SentinelTrace AML API (draft)"
+    assert client.get("/health").json().get("simulated", False) is is_mock
+
+
 # --------------------------------------------------------------------------- ReBAC (control 9)
 def test_investigator_sees_only_assigned_cases(client):
     cases = [CaseSummary.model_validate(c) for c in client.get("/cases", headers=INV).json()]

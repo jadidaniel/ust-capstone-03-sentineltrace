@@ -38,6 +38,7 @@ class Health(BaseModel):
     status: Literal["ok", "degraded"]
     claude_available: bool
     ollama_available: bool
+    simulated: bool = Field(default=False, description="True only on the mock API (enables demo-only controls)")
 
 
 class Finding(BaseModel):

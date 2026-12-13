@@ -46,7 +46,7 @@ The source of truth is [`contract/schemas.py`](../contract/schemas.py). The mach
 - The same masked data as the mock: no raw card numbers, IBANs, Aadhaar or SSN values in any response.
 - An officer's edit is re-checked for groundedness before it's accepted.
 - Every endpoint call writes an audit event (later an OTel span).
-- `simulate_outage` is **mock-only**. The real API must not expose it.
+- `simulate_outage` is **mock-only**. The real API must not expose it. `GET /health` returns `simulated: true` on the mock only; the UI shows the "Simulate Claude outage" toggle only then.
 
 ## Mock server (for UI development)
 
