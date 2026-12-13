@@ -49,7 +49,7 @@ POLICY: dict[str, frozenset[str]] = {  # OPA-style deny-by-default role -> actio
 }
 HITL_ACTIONS = frozenset({"write", "export", "delete"})
 TOOL_ALLOWLIST = frozenset({"search_docs", "summarize", "calculator"})
-EGRESS_ALLOWLIST = frozenset({"api.anthropic.com", "localhost", "127.0.0.1"})
+EGRESS_ALLOWLIST = frozenset({"api.anthropic.com", "llmproxy.ustrnd.com", "localhost", "127.0.0.1"})
 
 # --------------------------------------------------------------------------- patterns
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")

@@ -10,3 +10,4 @@ opentelemetry-api
 opentelemetry-sdk
 jsonschema
 langgraph
+pyyaml

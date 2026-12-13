@@ -9,3 +9,4 @@ venv/
 *.duckdb
 *.duckdb.wal
 logs/
+data/aml_ledger.db

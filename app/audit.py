@@ -11,14 +11,20 @@ SpanExporter (OTLP, console, in-memory for tests) to collect them.
 
 from __future__ import annotations
 
+import logging
+import os
 from contextlib import contextmanager
-from typing import Any, Iterator
+from pathlib import Path
+from typing import Any, Iterator, Mapping
 
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 
 TRACER_NAME = "sentineltrace"
+DEFAULT_SPAN_FILE = "logs/audit_spans.jsonl"
+log = logging.getLogger(__name__)
 _provider: Any | None = None  # set by configure_tracing; None means use the global provider
+_span_file: Any | None = None  # handle opened by configure_from_env
 
 
 def configure_tracing(exporter: Any, *, simple: bool = False) -> Any:
@@ -34,11 +40,43 @@ def configure_tracing(exporter: Any, *, simple: bool = False) -> Any:
     return provider
 
 
+def configure_from_env(env: Mapping[str, str] | None = None) -> str:
+    """Pick an exporter from the environment; returns ``"otlp"`` or the span file path.
+
+    ``OTEL_EXPORTER_OTLP_ENDPOINT`` selects OTLP/HTTP when ``opentelemetry-exporter-otlp-proto-http``
+    is installed (a collector or SIEM then receives the spans). Otherwise spans are appended,
+    one JSON object per line, to ``AUDIT_SPAN_FILE`` (default ``logs/audit_spans.jsonl``).
+    """
+    env = os.environ if env is None else env
+    if env.get("OTEL_EXPORTER_OTLP_ENDPOINT"):
+        try:
+            from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+
+            configure_tracing(OTLPSpanExporter())
+            return "otlp"
+        except ImportError:
+            log.warning("OTLP endpoint set but the OTLP exporter is not installed; writing spans to a file")
+    from opentelemetry.sdk.trace.export import ConsoleSpanExporter
+
+    path = Path(env.get("AUDIT_SPAN_FILE") or DEFAULT_SPAN_FILE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    global _span_file
+    reset_tracing()
+    handle = _span_file = open(path, "a", encoding="utf-8")
+    configure_tracing(
+        ConsoleSpanExporter(out=handle, formatter=lambda span: span.to_json(indent=None) + "\n"), simple=True
+    )
+    return str(path)
+
+
 def reset_tracing() -> None:
-    global _provider
+    global _provider, _span_file
     if _provider is not None:
         _provider.shutdown()
     _provider = None
+    if _span_file is not None:
+        _span_file.close()
+        _span_file = None
 
 
 def _tracer() -> trace.Tracer:

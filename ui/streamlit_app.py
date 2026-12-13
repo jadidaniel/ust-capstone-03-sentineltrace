@@ -17,6 +17,7 @@ import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 
 from app.aml_engine import analyze  # noqa: E402
+from app.audit import configure_from_env  # noqa: E402
 from app.guardrails.middleware import GatewayState  # noqa: E402
 from app.llm_router import LLMRouter  # noqa: E402
 from app.sar_assistant import SARAssistant, SARError  # noqa: E402
@@ -36,6 +37,7 @@ def load_services():
     officers = frozenset(
         o.strip() for o in os.getenv("COMPLIANCE_OFFICERS", "").split(",") if o.strip()
     )
+    configure_from_env()  # persist OTel audit spans (AUDIT_SPAN_FILE or OTLP endpoint)
     return {"state": GatewayState(), "router": LLMRouter(), "officers": officers}
 
 

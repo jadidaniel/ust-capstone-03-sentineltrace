@@ -22,3 +22,13 @@ These rules are strict and apply to all code, tests, logs, and commits in this r
 - `app/` backend (FastAPI), `app/agents/` agents, `app/guardrails/` safety checks
 - `data/` synthetic data (DuckDB), `tests/` pytest suite, `ui/` Streamlit UI
 - `.claude/skills/`, `.claude/commands/` Claude Code extensions
+
+## 0. Session start
+- Read `docs/PROGRESS.md` first: it holds the current status, decisions, and the ordered next steps. Update it when you finish a step.
+
+## 4. AML domain rules
+- Mask all PANs, IBANs, SSNs and Aadhaar numbers before any prompt leaves the service.
+- Never auto-file a SAR or freeze an account; every SAR draft keeps `requires_compliance_hitl = True` until a Compliance Officer approves it.
+- Cite `txn_id` and timestamp for every anomaly; cite only IDs and amounts that exist in the ledger.
+- MCP servers are pinned to exact versions in `.mcp.json` (`python -m app.guardrails.mcp_pins lint`).
+- Live LLM tests (`pytest -m live`) are opt-in and run only during regression.
