@@ -44,6 +44,11 @@ Guardrails: **one registry, PRD numbering.** `app/guardrails/prd_registry.py` ho
 - **Not run per request, by design:** P01 (the API's own bearer check in `app/api.py` enforces it; the `l1_gateway` copy stays unwired), P09 account check (assignment table empty, would deny all), P08 rule-pack lint, P11 memory and P22 schema helpers, P15 MCP scan, P16 container and P17 deploy checks (deployment tests).
 - **Written but not invoked at runtime (gaps):** P02 circuit breaker (`l1_gateway.call_with_fallback` is not called by `llm_router`), P03 private-endpoint startup check (`assert_private_endpoints`) and ZDR header (`zdr_headers` not sent on Claude calls), P15 MCP startup scan (`assert_mcp_startup` not called at startup), P01 virtual keys. These need wiring; see Next steps.
 
+## Frontend merge from `feature-ui-initial` (2026-12-13)
+- **Ported (uncommitted):** `ui/theme.py`, `.streamlit/config.toml`, `tests/test_theme.py`; theme, brand, summary cards, status pills and readable headers applied to `ui/streamlit_app.py`; `Dockerfile` copies `.streamlit`. Offline suite: 567 pass.
+- **Not ported:** the contract (`contract/schemas.py`, `docs/API_CONTRACT.md`, `docs/openapi.json`), `ui/mock_api.py`, the feature `api_client.py`, and the red-team/eval-gate tests. The feature UI targets `/cases/{id}/investigate`, `/decision` and `/audit`; this API has `POST /cases`, `/edit`, `/approve`, `/reject`. Decision pending: adapt the client to these routes (recommended) or add the routes and an audit endpoint to `app/api.py`.
+- Next: bring over the red-team suite and eval gate (step 4 below), plus an audit-trail view.
+
 ## Next steps (suggested order)
 1. ~~Run `pytest` and commit the work~~ **Done 2026-12-13**: offline `pytest` gives 552 passed, 3 deselected (554 after step 2). The work is committed (`d65a787`) and sits on `feat-sentineltrace-kyc-ui`.
 2. Browser walk-through of the Streamlit screens (SAR drafts and KYC), which has only been tested with AppTest and curl. Live drafting and image screening are regression-phase items.

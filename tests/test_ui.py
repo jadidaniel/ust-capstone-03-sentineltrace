@@ -92,7 +92,7 @@ def test_screen_reports_when_the_api_is_unreachable():
 def test_draft_shows_ai_label_hitl_flag_and_5ws_as_plain_text(app):
     draft_9042(app)
     assert not app.exception
-    assert any("pending_officer_approval" in m.value for m in app.markdown)
+    assert any("Awaiting officer" in m.value for m in app.markdown)
     shown = text(app)
     for label in ("Who:", "What:", "When:", "Where:", "Why:"):
         assert label in shown
@@ -132,7 +132,7 @@ def test_officer_edit_approve_file_flow(app, api):
     assert any("400" in e.value for e in app.error)  # ungrounded edit refused
 
     click(app, "Approve")
-    assert any("approved" in m.value for m in app.markdown)
+    assert any("Approved" in m.value for m in app.markdown)
     click(app, "Record as filed (internal)")
     assert any("Nothing was sent to a regulator" in i.value for i in app.info)
     assert any(d.label == "Export approved SAR" for d in app.get("download_button"))

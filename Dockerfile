@@ -14,6 +14,7 @@ RUN pip install -r requirements.txt
 
 COPY app ./app
 COPY ui ./ui
+COPY .streamlit ./.streamlit
 COPY data ./data
 COPY policies ./policies
 RUN mkdir -p /app/logs && chown -R sentinel:sentinel /app/logs

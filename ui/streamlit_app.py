@@ -6,7 +6,7 @@ Run from the repo root (API first):
 
 The UI is a client of the FastAPI service (ui/api_client.py). It never calls a model, the
 pipeline, or the ledger directly. All text is shown as plain text (no unsafe HTML), so model
-output cannot inject markup (#22).
+output cannot inject markup (#22). The only HTML rendered comes from ui/theme.py (escaped, fixed tones).
 """
 
 import sys
@@ -20,6 +20,7 @@ import httpx  # noqa: E402
 import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 
+from ui import theme  # noqa: E402
 from ui.api_client import ApiClient, ApiError  # noqa: E402
 
 SECTION_LABELS = {"who": "Who", "what": "What", "when": "When", "where": "Where", "why": "Why"}
@@ -47,7 +48,11 @@ def render_case(case: dict, client: ApiClient, officer_id: str) -> None:
     payload, case_id = case["payload"], case["case_id"]
     status = "filed" if case["filed"] else payload["status"]
     with st.container(border=True):
-        st.markdown(f"**Case {case_id}** · account {case['account_id']} · status: `{status}`")
+        st.markdown(f"**Case {case_id}** · account {case['account_id']}")
+        theme.show_pills(
+            theme.pill(theme.STATUS_LABEL.get(status, theme.nice(status)), theme.STATUS_TONE.get(status, "neutral")),
+            theme.pill(f"Drafted via {payload['provider']}", "warn" if payload["provider"] != "claude" else "info"),
+        )
         st.caption(
             f"{case['elapsed_s']} s · provider {payload['provider']} · drafted by {payload['drafted_by']} · "
             + " ".join(payload["labels"])
@@ -99,11 +104,13 @@ def render_case(case: dict, client: ApiClient, officer_id: str) -> None:
 
 def main() -> None:
     st.set_page_config(page_title="AML/KYC Investigation Assistant", layout="wide")
+    theme.inject()
     st.title("AML/KYC Investigation Assistant")
     st.caption("Synthetic data only. Drafts require Compliance Officer approval before export.")
 
     client = get_client()
     with st.sidebar:
+        theme.brand()
         st.header("Identity")
         analyst_id = st.text_input("Analyst ID", value="analyst-1")
         officer_id = st.text_input("Compliance Officer ID", value="")
@@ -124,16 +131,21 @@ def main() -> None:
 
     with tab_findings:
         st.subheader("Detected typologies")
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Flagged accounts", len({f["account_id"] for f in findings}))
+        m2.metric("Typology findings", len(findings))
+        m3.metric("High severity", sum(1 for f in findings if f["severity"] == "high"))
+        m4.metric("Sanctions / PEP hits", len(screening))
         if findings:
             st.dataframe(
                 pd.DataFrame(
                     [
                         {
-                            "account": f["account_id"],
-                            "typology": f["typology"],
-                            "severity": f["severity"],
-                            "txn_ids": ", ".join(f["txn_ids"]),
-                            "summary": f["summary"],
+                            "Account": f["account_id"],
+                            "Typology": theme.nice(f["typology"]),
+                            "Severity": theme.nice(f["severity"]),
+                            "Transactions": ", ".join(f["txn_ids"]),
+                            "Summary": f["summary"],
                         }
                         for f in findings
                     ]
@@ -153,12 +165,12 @@ def main() -> None:
                 pd.DataFrame(
                     [
                         {
-                            "account": h["account_id"],
-                            "txn_id": h["txn_id"],
-                            "counterparty": h["counterparty"],
-                            "list entry": h["entity_name"],
-                            "score": round(h["score"], 3),
-                            "match": h["match_type"],
+                            "Account": h["account_id"],
+                            "Transaction": h["txn_id"],
+                            "Counterparty": h["counterparty"],
+                            "List entry": h["entity_name"],
+                            "Score": round(h["score"], 3),
+                            "Match": theme.nice(h["match_type"]),
                         }
                         for h in screening
                     ]
