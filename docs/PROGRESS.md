@@ -1,7 +1,7 @@
 # SentinelTrace progress and handoff
 
 Read this first in a new session, then `docs/PRD.md` (requirements) and `CLAUDE.md` (rules).
-Last updated: 2026-12-13 (step 1 done: offline suite verified at 552 passing; branch `feat-sentineltrace-kyc-ui` created from `main`, carries the KYC, FastAPI and Streamlit work). Update the "Status", "Next steps" and "State of the repo" sections whenever you finish a step.
+Last updated: 2026-12-13 (step 1 done; step 2 done: one PRD-numbered guardrail registry, offline suite at 554 passing). Update the "Status", "Next steps" and "State of the repo" sections whenever you finish a step.
 
 ## State of the repo
 - Branch `feat-sentineltrace-kyc-ui` (local), created from `main` 35a1c3b with `feat-ui-asistant` merged in (fast-forward, tip `d65a787` "Add onboarding (KYC) screening, FastAPI service and Streamlit client"). Not pushed.
@@ -11,7 +11,7 @@ Last updated: 2026-12-13 (step 1 done: offline suite verified at 552 passing; br
 - The KYC, FastAPI, Streamlit and related work is committed (`d65a787`); the working tree is clean apart from `.claude/worktrees/`.
 - `.claude/worktrees/` is a local artifact. It stays untracked and is never committed.
 - Git identity: Nagarajan C <nagarajancnair@gmail.com> (global config). Pushing to `upstream` needs the `nagarajancnair-ust` GitHub credentials: `git -c credential.https://github.com.username=nagarajancnair-ust push upstream <branch>`.
-- Offline tests: `.venv\Scripts\python.exe -m pytest` -> 552 pass (3 live tests deselected). Always run this before committing (CLAUDE.md rule).
+- Offline tests: `.venv\Scripts\python.exe -m pytest` -> 554 pass (3 live tests deselected). Always run this before committing (CLAUDE.md rule).
 
 ## Rules of engagement (decided with the user)
 - **Do not run live LLM tests** (`pytest -m live`) or make ad-hoc Claude calls during development; they cost proxy tokens. Run them only in the regression phase, when the user asks. `pytest.ini` excludes them by default.
@@ -39,12 +39,15 @@ Last updated: 2026-12-13 (step 1 done: offline suite verified at 552 passing; br
 
 Claude capabilities (PRD table): CLAUDE.md done; skills `aml-typology-check` + `sar-narrative-drafter` done; subagents `.claude/agents/*` done; `.mcp.json` pinned (lint passes) but **tool-description hashes not yet pinned**; hooks wired in `.claude/settings.json` (MCP tools only); `/investigate-txn` done.
 
-Guardrails: the 24-control registry exists in `middleware.py` but its numbering/meaning **differs from the PRD table** (e.g. code C01 = request size, PRD #1 = OIDC). Not yet aligned. Partly covered by the new API: bearer JWT check (#1, `app/api.py`), erase routes (#11, case and onboarding), HITL filing gate (#14). Still missing vs PRD: virtual keys and ZDR header (#1, #3), ReBAC per assigned account (#9; analysts see only the cases and screenings they created), OBO token per tool call (#12), OPA/Cedar policy incl. freeze gate (#13), Docker egress/non-root verified at runtime (#16, #17), SIEM/go-live gate test (#24).
+Guardrails: **one registry, PRD numbering.** `app/guardrails/prd_registry.py` holds the 24 controls P01-P24 (the PRD table). Each control runs its checks in order; controls with no per-request check name where they are enforced (`enforced_by`). The old C01-C24 registry is gone: its checks are now listed under the PRD id (e.g. C07/C08 are under P05). `tests/test_guardrails_24.py` checks the 24 ids, layer counts, run order and that each control is enforced somewhere. Request phase: 17 controls (P01-P17). Response phase: 7 (P18-P24).
+- **Runs per request:** P02 limits, P03 model allowlist, P04 redaction, P05 injection, P06 topic, P07 harm, P09 document ACL and tenant (account check unwired), P10 spotlight, P12 OBO, P13 policy and tool allowlist, P14 HITL flag, P17 egress; response P18 DLP then masking, P19 link filter, P20 groundedness, P21 canary, P23 AI label, P24 audit.
+- **Not run per request, by design:** P01 (the API's own bearer check in `app/api.py` enforces it; the `l1_gateway` copy stays unwired), P09 account check (assignment table empty, would deny all), P08 rule-pack lint, P11 memory and P22 schema helpers, P15 MCP scan, P16 container and P17 deploy checks (deployment tests).
+- **Written but not invoked at runtime (gaps):** P02 circuit breaker (`l1_gateway.call_with_fallback` is not called by `llm_router`), P03 private-endpoint startup check (`assert_private_endpoints`) and ZDR header (`zdr_headers` not sent on Claude calls), P15 MCP startup scan (`assert_mcp_startup` not called at startup), P01 virtual keys. These need wiring; see Next steps.
 
 ## Next steps (suggested order)
-1. ~~Run `pytest` and commit the work~~ **Done 2026-12-13**: offline `pytest` gives 552 passed, 3 deselected. The work is committed (`d65a787`) and sits on `feat-sentineltrace-kyc-ui`.
+1. ~~Run `pytest` and commit the work~~ **Done 2026-12-13**: offline `pytest` gives 552 passed, 3 deselected (554 after step 2). The work is committed (`d65a787`) and sits on `feat-sentineltrace-kyc-ui`.
 2. Browser walk-through of the Streamlit screens (SAR drafts and KYC), which has only been tested with AppTest and curl. Live drafting and image screening are regression-phase items.
-3. **Align the 24 controls with the PRD table**: renumber/re-spec `middleware.py` and `tests/test_guardrails_24.py`; add the missing controls above.
+3. **Align the 24 controls with the PRD table**: **Done 2026-12-13 (registry only).** One registry in `prd_registry.py` with P01-P24; duplicate C-checks merged under PRD ids; 554 offline tests pass. Still open: wire the three gaps in the Status section (breaker into `llm_router`, the private-endpoint check and ZDR header on Claude calls, and the MCP startup scan), and decide on P09 (assignment source) and P01 virtual keys.
 4. **Release gate**: `tests/test_eval_gate.py` (PRD acceptance list) + a red-team suite capturing real prompts through the pipeline and asserting 0 unmasked identifiers; groundedness test set; timing check for ACC-9042; onboarding red-team set (alias, address-only, near names, unrelated names).
 5. **Persistence**: SAR cases and onboarding records are in memory only and are lost on restart. Decide on a store before any multi-user demo.
 6. Pin MCP tool hashes: run each MCP server once, export `tools/list` JSON, then `python -m app.guardrails.mcp_pins pin <server> <tools.json>`. Needs `uv` (`pip install uv`) for the SQLite server; on native Windows `npx` may need a `cmd /c` wrapper.

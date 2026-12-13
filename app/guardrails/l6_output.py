@@ -1,7 +1,7 @@
 """L6 output controls P18, P19, P22, P23 (PRD "Guardrails: 24 controls").
 
-Response-phase checks P18 and P19 must run on the raw LLM response, before C20 redaction,
-so that a seeded PAN is blocked rather than silently masked. P22 and P23 are helpers the
+Response-phase checks P18 and P19 must run on the raw LLM response, before the masking step
+that prd_registry runs inside P18, so that a seeded PAN is blocked rather than silently masked. P22 and P23 are helpers the
 SAR pipeline calls directly (they operate on the parsed payload, not on GuardContext).
 
 Violation and note text carries control ids and counts only, never the matched values.
@@ -27,7 +27,7 @@ from app.guardrails.middleware import (
 )
 from app.sar_schema import schema_errors
 
-# Hosts a draft may link to or embed images from. Same idea as the egress allowlist (C18).
+# Hosts a draft may link to or embed images from. Same idea as the egress allowlist (P17).
 DRAFT_LINK_ALLOWLIST = frozenset({"api.anthropic.com", "llmproxy.ustrnd.com", "localhost", "127.0.0.1"})
 INTERNAL_NETWORKS = (
     ipaddress.ip_network("10.0.0.0/8"),
@@ -178,7 +178,7 @@ def add_ai_label(payload: dict[str, Any]) -> dict[str, Any]:
     return labelled
 
 
-# Response-phase checks for the lead to wire. P18 must run before C20 (redaction).
+# Response-phase checks. The registry (prd_registry.py) runs P18's block before its masking step.
 CHECKS: list[tuple[int, str, str, Callable[[GuardContext, GatewayState], None]]] = [
     (18, "output_dlp_block", "response", p18_output_dlp_block),
     (19, "link_exfiltration_filter", "response", p19_link_exfiltration_filter),

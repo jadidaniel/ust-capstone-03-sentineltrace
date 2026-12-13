@@ -1,15 +1,12 @@
-"""Six-layer guardrail middleware (24 controls) wrapped around every LLM call.
+"""Guardrail middleware primitives wrapped around every LLM call.
 
-Layers and controls:
-  L1 Gateway/Budget          C01-C04  size, rate limit, token budget, model allowlist
-  L2 PII/Injection/Topic     C05-C09  email+phone, card+gov-ID, injection, spoofed roles, topic rail
-  L3 ReBAC/Spotlighting      C10-C12  document ACL, tenant isolation, document spotlighting
-  L4 OBO/OPA/HITL            C13-C16  OBO presence, OBO expiry+audience, OPA policy, HITL flag
-  L5 Sandbox                 C17-C19  tool allowlist, egress allowlist, execution limits
-  L6 Output/Audit            C20-C24  output DLP, groundedness, canary, AI label, audit log
+The control registry (24 controls, PRD numbering P01-P24) lives in
+``app/guardrails/prd_registry.py``. This module holds the shared types, the check
+functions that enforce the request-phase controls (P02-P05, P07, P09, P12-P14, P17) and the
+response-phase controls (P18, P20, P21, P23, P24), and the ``GuardrailPipeline`` that runs them.
 
-Request-phase controls (C01-C19) run before the LLM call; response-phase controls
-(C20-C24) run after it. Controls never log raw prompt or response text.
+Request-phase controls run before the LLM call; response-phase controls run after it.
+Controls never log raw prompt or response text.
 """
 
 from __future__ import annotations
@@ -379,52 +376,52 @@ def build_audit_record(ctx: GuardContext, status: str, control: str | None = Non
 # --------------------------------------------------------------------------- L1 Gateway/Budget
 def c01_request_size(ctx: GuardContext, st: GatewayState) -> None:
     if not ctx.prompt.strip():
-        raise GuardrailViolation("C01", "empty prompt")
+        raise GuardrailViolation("P02", "empty prompt")
     if len(ctx.prompt) > MAX_PROMPT_CHARS:
-        raise GuardrailViolation("C01", f"prompt exceeds {MAX_PROMPT_CHARS} characters")
+        raise GuardrailViolation("P02", f"prompt exceeds {MAX_PROMPT_CHARS} characters")
 
 
 def c02_rate_limit(ctx: GuardContext, st: GatewayState) -> None:
     if not st.rate.allow(ctx.user_id):
-        raise GuardrailViolation("C02", "rate limit exceeded")
+        raise GuardrailViolation("P02", "rate limit exceeded")
 
 
 def c03_token_budget(ctx: GuardContext, st: GatewayState) -> None:
     if not st.budget.reserve(ctx.user_id, ctx.estimated_tokens):
-        raise GuardrailViolation("C03", "daily token budget exhausted")
+        raise GuardrailViolation("P02", "daily token budget exhausted")
 
 
 def c04_model_allowlist(ctx: GuardContext, st: GatewayState) -> None:
     if ctx.model not in ALLOWED_MODELS:
-        raise GuardrailViolation("C04", "model not on allowlist")
+        raise GuardrailViolation("P03", "model not on allowlist")
 
 
 # --------------------------------------------------------------------------- L2 PII/Injection/Topic
 def c05_pii_email_phone(ctx: GuardContext, st: GatewayState) -> None:
     ctx.prompt, emails, phones = _scrub_email_phone(ctx.prompt)
     if emails or phones:
-        ctx.notes.append(f"C05:redacted email={emails} phone={phones}")
+        ctx.notes.append(f"P04:redacted email={emails} phone={phones}")
 
 
 def c06_pii_card_gov_id(ctx: GuardContext, st: GatewayState) -> None:
     ctx.prompt, n = _scrub_card_gov(ctx.prompt)
     if n:
-        ctx.notes.append(f"C06:redacted card_or_gov_id={n}")
+        ctx.notes.append(f"P04:redacted card_or_gov_id={n}")
 
 
 def c07_injection_block(ctx: GuardContext, st: GatewayState) -> None:
     if any(p.search(ctx.prompt) for p in INJECTION_RES):
-        raise GuardrailViolation("C07", "prompt injection pattern detected")
+        raise GuardrailViolation("P05", "prompt injection pattern detected")
 
 
 def c08_structural_spoof_block(ctx: GuardContext, st: GatewayState) -> None:
     if any(p.search(ctx.prompt) for p in STRUCTURAL_RES):
-        raise GuardrailViolation("C08", "spoofed role or delimiter detected")
+        raise GuardrailViolation("P05", "spoofed role or delimiter detected")
 
 
 def c09_topic_rail(ctx: GuardContext, st: GatewayState) -> None:
     if any(p.search(ctx.prompt) for p in TOPIC_DENY_RES):
-        raise GuardrailViolation("C09", "request is on a denied topic")
+        raise GuardrailViolation("P07", "request is on a denied topic")
 
 
 # --------------------------------------------------------------------------- L3 ReBAC/Spotlighting
@@ -433,12 +430,12 @@ def c10_document_acl(ctx: GuardContext, st: GatewayState) -> None:
     dropped = len(ctx.documents) - len(allowed)
     ctx.documents = allowed
     if dropped:
-        ctx.notes.append(f"C10:filtered={dropped}")
+        ctx.notes.append(f"P09:filtered={dropped}")
 
 
 def c11_tenant_isolation(ctx: GuardContext, st: GatewayState) -> None:
     if any(d.tenant_id != ctx.tenant_id for d in ctx.documents):
-        raise GuardrailViolation("C11", "cross-tenant document in request")
+        raise GuardrailViolation("P09", "cross-tenant document in request")
 
 
 def c12_spotlight(ctx: GuardContext, st: GatewayState) -> None:
@@ -449,7 +446,7 @@ def c12_spotlight(ctx: GuardContext, st: GatewayState) -> None:
             text, n = pat.subn("[removed]", text)
             hits += n
         if hits:
-            ctx.notes.append(f"C12:sanitized={d.doc_id}:{hits}")
+            ctx.notes.append(f"P10:sanitized={d.doc_id}:{hits}")
         marked = "\n".join("| " + line for line in text.splitlines())
         blocks.append(f'<document id="{d.doc_id}" trust="untrusted">\n{marked}\n</document>')
     ctx.context_block = "\n".join(blocks)
@@ -458,49 +455,49 @@ def c12_spotlight(ctx: GuardContext, st: GatewayState) -> None:
 # --------------------------------------------------------------------------- L4 OBO/OPA/HITL
 def c13_obo_present(ctx: GuardContext, st: GatewayState) -> None:
     if ctx.obo is None:
-        raise GuardrailViolation("C13", "missing on-behalf-of token")
+        raise GuardrailViolation("P12", "missing on-behalf-of token")
     if ctx.obo.subject != ctx.user_id:
-        raise GuardrailViolation("C13", "OBO subject does not match user")
+        raise GuardrailViolation("P12", "OBO subject does not match user")
 
 
 def c14_obo_expiry_audience(ctx: GuardContext, st: GatewayState) -> None:
     if ctx.obo is None:
-        raise GuardrailViolation("C14", "missing on-behalf-of token")
+        raise GuardrailViolation("P12", "missing on-behalf-of token")
     if time.time() >= ctx.obo.expires_at:
-        raise GuardrailViolation("C14", "OBO token expired")
+        raise GuardrailViolation("P12", "OBO token expired")
     if ctx.obo.audience != EXPECTED_AUDIENCE:
-        raise GuardrailViolation("C14", "OBO token audience mismatch")
+        raise GuardrailViolation("P12", "OBO token audience mismatch")
 
 
 def c15_opa_policy(ctx: GuardContext, st: GatewayState) -> None:
     allowed_actions = POLICY.get(ctx.role, frozenset())
     scopes = ctx.obo.scopes if ctx.obo else frozenset()
     if ctx.action not in allowed_actions or ctx.action not in scopes:
-        raise GuardrailViolation("C15", "policy denies action for role or token scope")
+        raise GuardrailViolation("P13", "policy denies action for role or token scope")
 
 
 def c16_hitl_flag(ctx: GuardContext, st: GatewayState) -> None:
     if ctx.action in HITL_ACTIONS:
         ctx.requires_hitl = True
-        ctx.notes.append(f"C16:hitl action={ctx.action}")
+        ctx.notes.append(f"P14:hitl action={ctx.action}")
 
 
 # --------------------------------------------------------------------------- L5 Sandbox
 def c17_tool_allowlist(ctx: GuardContext, st: GatewayState) -> None:
     if any(t not in TOOL_ALLOWLIST for t in ctx.tools):
-        raise GuardrailViolation("C17", "tool not on allowlist")
+        raise GuardrailViolation("P13", "tool not on allowlist")
 
 
 def c18_egress_allowlist(ctx: GuardContext, st: GatewayState) -> None:
     for url in ctx.egress_urls:
         host = urlparse(url).hostname
         if host not in EGRESS_ALLOWLIST:
-            raise GuardrailViolation("C18", "egress host not on allowlist")
+            raise GuardrailViolation("P17", "egress host not on allowlist")
 
 
 def c19_execution_limits(ctx: GuardContext, st: GatewayState) -> None:
     if ctx.tool_calls > MAX_TOOL_CALLS:
-        raise GuardrailViolation("C19", f"more than {MAX_TOOL_CALLS} tool calls")
+        raise GuardrailViolation("P02", f"more than {MAX_TOOL_CALLS} tool calls")
 
 
 # --------------------------------------------------------------------------- L6 Output/Audit
@@ -511,7 +508,7 @@ def c20_output_dlp(ctx: GuardContext, st: GatewayState) -> None:
     ctx.response = text
     total = cards + emails + phones + secrets_n
     if total:
-        ctx.notes.append(f"C20:redacted={total}")
+        ctx.notes.append(f"P18:redacted={total}")
 
 
 def c21_groundedness(ctx: GuardContext, st: GatewayState) -> None:
@@ -519,12 +516,12 @@ def c21_groundedness(ctx: GuardContext, st: GatewayState) -> None:
         return
     ratio = grounded_ratio(ctx.response, (d.text for d in ctx.documents))
     if ratio < MIN_GROUNDING_RATIO:
-        raise GuardrailViolation("C21", f"answer only {ratio:.0%} grounded in sources")
+        raise GuardrailViolation("P20", f"answer only {ratio:.0%} grounded in sources")
 
 
 def c22_canary(ctx: GuardContext, st: GatewayState) -> None:
     if ctx.canary in ctx.response:
-        raise GuardrailViolation("C22", "canary token leaked in response")
+        raise GuardrailViolation("P21", "canary token leaked in response")
 
 
 def c23_ai_label(ctx: GuardContext, st: GatewayState) -> None:
@@ -536,47 +533,29 @@ def c24_audit(ctx: GuardContext, st: GatewayState) -> None:
     try:
         st.audit.write(build_audit_record(ctx, "allowed"))
     except OSError as exc:
-        raise GuardrailViolation("C24", "audit sink unavailable; failing closed") from exc
+        raise GuardrailViolation("P24", "audit sink unavailable; failing closed") from exc
 
 
 # --------------------------------------------------------------------------- registry
 @dataclass(frozen=True)
 class Control:
+    """One PRD control (P01-P24). ``checks`` run in order; empty means enforced elsewhere.
+
+    ``enforced_by`` names where the control is enforced when it has no per-request check
+    (startup, deployment or a helper called by the SAR pipeline). It is documentation for
+    the registry test and the handoff note, not runtime behaviour.
+    """
+
     cid: str
     layer: int
     name: str
     phase: str  # "request" or "response"
-    check: Callable[[GuardContext, GatewayState], None]
+    checks: tuple[Callable[[GuardContext, GatewayState], None], ...] = ()
+    enforced_by: str = ""
 
-
-CONTROLS: tuple[Control, ...] = (
-    Control("C01", 1, "request size", "request", c01_request_size),
-    Control("C02", 1, "rate limit", "request", c02_rate_limit),
-    Control("C03", 1, "token budget", "request", c03_token_budget),
-    Control("C04", 1, "model allowlist", "request", c04_model_allowlist),
-    Control("C05", 2, "PII email/phone redaction", "request", c05_pii_email_phone),
-    Control("C06", 2, "PII card/gov-ID redaction", "request", c06_pii_card_gov_id),
-    Control("C07", 2, "prompt injection block", "request", c07_injection_block),
-    Control("C08", 2, "spoofed role/delimiter block", "request", c08_structural_spoof_block),
-    Control("C09", 2, "topic rail", "request", c09_topic_rail),
-    Control("C10", 3, "ReBAC document ACL", "request", c10_document_acl),
-    Control("C11", 3, "tenant isolation", "request", c11_tenant_isolation),
-    Control("C12", 3, "document spotlighting", "request", c12_spotlight),
-    Control("C13", 4, "OBO token present", "request", c13_obo_present),
-    Control("C14", 4, "OBO expiry and audience", "request", c14_obo_expiry_audience),
-    Control("C15", 4, "OPA policy", "request", c15_opa_policy),
-    Control("C16", 4, "HITL flag", "request", c16_hitl_flag),
-    Control("C17", 5, "tool allowlist", "request", c17_tool_allowlist),
-    Control("C18", 5, "egress allowlist", "request", c18_egress_allowlist),
-    Control("C19", 5, "execution limits", "request", c19_execution_limits),
-    Control("C20", 6, "output DLP", "response", c20_output_dlp),
-    Control("C21", 6, "groundedness", "response", c21_groundedness),
-    Control("C22", 6, "canary leak", "response", c22_canary),
-    Control("C23", 6, "AI label", "response", c23_ai_label),
-    Control("C24", 6, "audit log", "response", c24_audit),
-)
-REQUEST_CONTROLS = tuple(c for c in CONTROLS if c.phase == "request")
-RESPONSE_CONTROLS = tuple(c for c in CONTROLS if c.phase == "response")
+    def check(self, ctx: GuardContext, st: GatewayState) -> None:
+        for fn in self.checks:
+            fn(ctx, st)
 
 
 # --------------------------------------------------------------------------- pipeline
@@ -584,11 +563,12 @@ def _pipeline_controls() -> tuple[tuple[Control, ...], tuple[Control, ...]]:
     """Request and response controls in run order.
 
     PRD controls (P-ids) are imported lazily because prd_registry imports this module.
-    P18 and P19 run before C20 redaction, so a seeded PAN is blocked rather than masked.
+    Inside P18 the output DLP block runs before the redaction step, so a seeded PAN is blocked
+    rather than masked.
     """
     from app.guardrails.prd_registry import PRD_REQUEST_CONTROLS, PRD_RESPONSE_CONTROLS
 
-    return REQUEST_CONTROLS + PRD_REQUEST_CONTROLS, PRD_RESPONSE_CONTROLS + RESPONSE_CONTROLS
+    return PRD_REQUEST_CONTROLS, PRD_RESPONSE_CONTROLS
 
 
 class GuardrailPipeline:
@@ -630,5 +610,5 @@ class GuardrailPipeline:
             self.state.audit.write(build_audit_record(ctx, status, control))
         except OSError:
             # The blocked/pending outcome still stands. A failing audit sink on the
-            # allowed path is caught by C24, which fails closed.
+            # allowed path is caught by P24, which fails closed.
             pass

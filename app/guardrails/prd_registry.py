@@ -1,40 +1,125 @@
-"""PRD guardrail controls (docs/PRD.md numbering, P-ids) wired into the pipeline.
+"""The 24 guardrail controls from docs/PRD.md, numbered P01-P24, and the order they run in.
 
-The layer modules import ``app.guardrails.middleware``, so middleware must import this
+This is the only control registry. Each PRD row maps to one ``Control`` whose ``checks``
+are the functions that enforce it per request. A control with no per-request check
+names where it is enforced in ``enforced_by`` (startup, deployment, or a helper that the
+SAR pipeline calls). Those entries are a handoff record, not runtime behaviour.
+
+The layer modules import ``app.guardrails.middleware``, so middleware imports this
 module lazily (inside a function), never at load time.
 
-Not wired per request, on purpose:
-  * P01 (OIDC bearer): its default check fails closed until the gateway passes the bearer
-    token in. Wiring it now would reject every request. See l1_gateway.make_p01_check.
-  * P02, P03 (breaker, endpoint privacy): llm_router and startup concerns.
-  * P10, P11 (policy sanitiser, memory writes): ingestion and persistence helpers.
-  * P15 (MCP startup scan): called once at application startup.
-  * P16, P17 (container and egress): deployment configuration, checked by tests.
-  * P22, P23 (schema re-ask, AI label): applied by the SAR pipeline to the parsed payload.
+Not wired per request, on purpose (see docs/PROGRESS.md "Status"):
+  * P01: the API enforces the bearer token itself (app/api.py ``current_user``).
+    ``l1_gateway.make_p01_check`` is a second copy and stays unwired.
+  * P09: the account check is unwired because its assignment table is empty by default,
+    so wiring it would deny every account. Only the document ACL and tenant checks run.
+Not yet invoked at runtime (the function exists; see the handoff): P02 breaker
+(``l1_gateway.call_with_fallback``), P03 private-endpoint and ZDR checks, P15 MCP startup scan.
 """
 
 from __future__ import annotations
 
-from app.guardrails import l2_input, l4_tool, l6_output
+from app.guardrails import l2_input, l4_tool, l6_output, middleware as m
 from app.guardrails.middleware import Control
 
-_LAYER_OF = {5: 2, 6: 2, 7: 2, 12: 4, 13: 4, 18: 6, 19: 6}
-# l3_rag (P09) is not listed: its account-assignment table is empty by default, so wiring
-# it would deny every account. Enable it when the assignment source (data file or IdP
-# group mapping) exists and configure_assignments() runs at startup.
-_MODULES = (l2_input, l4_tool, l6_output)
+
+def _check(module, number: int):
+    """Return the check function a layer module registers under ``number``."""
+    for num, _name, _phase, fn in module.CHECKS:
+        if num == number:
+            return fn
+    raise KeyError(f"{module.__name__} has no check P{number:02d}")
 
 
-def _controls_from(module) -> tuple[Control, ...]:
-    return tuple(
-        Control(cid=f"P{number:02d}", layer=_LAYER_OF[number], name=name, phase=phase, check=check)
-        for number, name, phase, check in module.CHECKS
-    )
+PRD_CONTROLS: tuple[Control, ...] = (
+    # L1 Gateway
+    Control(
+        "P01", 1, "OIDC bearer and virtual keys", "request", (),
+        enforced_by="app/api.py current_user: HS256 bearer check, 401 on failure",
+    ),
+    Control(
+        "P02", 1, "rate limit, token budget, request size, tool-call cap, circuit breaker", "request",
+        (m.c01_request_size, m.c02_rate_limit, m.c03_token_budget, m.c19_execution_limits),
+        enforced_by="breaker: l1_gateway.call_with_fallback (not yet called by llm_router)",
+    ),
+    Control(
+        "P03", 1, "private endpoints, ZDR header, model allowlist", "request",
+        (m.c04_model_allowlist,),
+        enforced_by="startup: l1_gateway.assert_private_endpoints (not yet called); ZDR: zdr_headers (not yet sent)",
+    ),
+    # L2 Input
+    Control(
+        "P04", 2, "PII and secret redaction", "request",
+        (m.c05_pii_email_phone, m.c06_pii_card_gov_id),
+    ),
+    Control(
+        "P05", 2, "injection and jailbreak classifier", "request",
+        (m.c07_injection_block, m.c08_structural_spoof_block, _check(l2_input, 5)),
+    ),
+    Control("P06", 2, "topic rail", "request", (_check(l2_input, 6),)),
+    Control(
+        "P07", 2, "harmful-content moderation", "request",
+        (m.c09_topic_rail, _check(l2_input, 7)),
+    ),
+    Control(
+        "P08", 2, "business-domain rule pack (RBI FREE-AI, PCI-DSS)", "request", (),
+        enforced_by="policies/rbi_pci_rule_pack.json, linted by tests/test_guardrails_l2.py",
+    ),
+    # L3 RAG and memory
+    Control(
+        "P09", 3, "permission-aware retrieval (ReBAC)", "request",
+        (m.c10_document_acl, m.c11_tenant_isolation),
+        enforced_by="account check l3_rag.p09 unwired: assignment table empty by default",
+    ),
+    Control(
+        "P10", 3, "document sanitizer and spotlighting", "request", (m.c12_spotlight,),
+        enforced_by="policy ingestion sanitiser: l3_rag (P10 helper, run at ingest)",
+    ),
+    Control(
+        "P11", 3, "memory-write validation and erasure", "request", (),
+        enforced_by="l3_rag memory-write helpers; erase routes in app/api.py",
+    ),
+    # L4 Tool
+    Control(
+        "P12", 4, "OBO user-scoped token per tool call", "request",
+        (m.c13_obo_present, m.c14_obo_expiry_audience, _check(l4_tool, 12)),
+    ),
+    Control(
+        "P13", 4, "policy-as-code (role x action x resource)", "request",
+        (m.c15_opa_policy, m.c17_tool_allowlist, _check(l4_tool, 13)),
+    ),
+    Control("P14", 4, "human-in-the-loop (requires_compliance_hitl)", "request", (m.c16_hitl_flag,)),
+    Control(
+        "P15", 4, "MCP pinning and tool-description scan", "request", (),
+        enforced_by="startup: l4_tool.assert_mcp_startup + app/guardrails/mcp_pins.py (not yet called at startup)",
+    ),
+    # L5 Sandbox
+    Control(
+        "P16", 5, "container isolation (non-root)", "request", (),
+        enforced_by="tests/test_deploy_config.py (Dockerfile, compose)",
+    ),
+    Control(
+        "P17", 5, "egress allowlist", "request", (m.c18_egress_allowlist,),
+        enforced_by="tests/test_deploy_config.py (compose and squid policy)",
+    ),
+    # L6 Output
+    Control(
+        "P18", 6, "output DLP block, then masking", "response",
+        (_check(l6_output, 18), m.c20_output_dlp),
+    ),
+    Control("P19", 6, "markdown and link exfiltration filter", "response", (_check(l6_output, 19),)),
+    Control("P20", 6, "groundedness", "response", (m.c21_groundedness,)),
+    Control("P21", 6, "canary detection", "response", (m.c22_canary,)),
+    Control(
+        "P22", 6, "schema and encoding validation", "response", (),
+        enforced_by="l6_output.validate_or_reask (called by the SAR pipeline on the parsed payload)",
+    ),
+    Control("P23", 6, "AI labelling", "response", (m.c23_ai_label,)),
+    Control("P24", 6, "OTel audit, SIEM, go-live gates", "response", (m.c24_audit,)),
+)
 
-
-_ALL = tuple(c for m in _MODULES for c in _controls_from(m))
-
-# Request order: P05 injection, P07 harmful content, P06 topic rail, P09 account access,
-# P12 per-tool OBO scope, P13 tool policy. Response order: P18 DLP, P19 link filter.
-PRD_REQUEST_CONTROLS: tuple[Control, ...] = tuple(c for c in _ALL if c.phase == "request")
-PRD_RESPONSE_CONTROLS: tuple[Control, ...] = tuple(c for c in _ALL if c.phase == "response")
+# Run order: request controls by PRD number, then response controls by PRD number.
+# P18 (output DLP block) runs before the masking step inside the same control, so a seeded
+# PAN is blocked rather than silently masked.
+PRD_REQUEST_CONTROLS: tuple[Control, ...] = tuple(c for c in PRD_CONTROLS if c.phase == "request")
+PRD_RESPONSE_CONTROLS: tuple[Control, ...] = tuple(c for c in PRD_CONTROLS if c.phase == "response")
