@@ -11,9 +11,12 @@ import os
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
+import anthropic
 import httpx
 from anthropic import Anthropic
 from dotenv import load_dotenv
+
+from app.guardrails.l1_gateway import CircuitBreaker, call_with_fallback, should_fallback, zdr_headers
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +51,7 @@ class ChatResult:
     model: str
     fallback_used: bool
     fallback_reason: str | None = None  # exception class name only
+    provider_label: str = "claude"  # FR-07: "claude" or "ollama_fallback"
 
 
 class LLMRouter:
@@ -59,6 +63,7 @@ class LLMRouter:
         env: Mapping[str, str] | None = None,
         timeout: float = DEFAULT_TIMEOUT_S,
         ollama_timeout: float | None = None,
+        breaker: CircuitBreaker | None = None,
     ) -> None:
         load_dotenv()
         env = os.environ if env is None else env
@@ -88,6 +93,7 @@ class LLMRouter:
         else:
             self._anthropic = None  # no key: Claude is unavailable, so fall back
 
+        self.breaker = breaker or CircuitBreaker()  # P02
         self._http = http_client or httpx.Client(timeout=self.ollama_timeout)
 
     def chat(
@@ -96,23 +102,58 @@ class LLMRouter:
         system: str | None = None,
         max_tokens: int = 1024,
     ) -> ChatResult:
-        """Send messages to Claude; on any API, network or timeout error use Ollama."""
-        try:
-            text = self._call_claude(messages, system, max_tokens)
-            return ChatResult(text, "claude", self.claude_model, fallback_used=False)
-        except Exception as exc:  # any provider failure triggers the fallback
-            reason = type(exc).__name__
-            log.warning("Primary provider failed (%s); falling back to Ollama", reason)
+        """Send messages to Claude through the P02 breaker; on failure use Ollama.
+
+        The caller passes already-masked messages; the same payload goes to either provider.
+        """
+        failure: list[str] = []
+        ollama_failed: list[Exception] = []
+
+        def primary() -> tuple[int | None, str]:
+            try:
+                return 200, self._call_claude(messages, system, max_tokens)
+            except Exception as exc:
+                failure.append(type(exc).__name__)
+                status = getattr(exc, "status_code", None)
+                if isinstance(status, int) and should_fallback(status, None):
+                    return status, ""  # 429 / 5xx: counts against the breaker
+                if isinstance(exc, (anthropic.APITimeoutError, anthropic.APIConnectionError)):
+                    raise TimeoutError(type(exc).__name__) from exc  # counts against the breaker
+                raise
+
+        def fallback() -> str:
+            if not failure:
+                failure.append("CircuitBreakerOpen")
+            try:
+                return self._call_ollama(messages, system)
+            except Exception as exc:
+                ollama_failed.append(exc)
+                raise
 
         try:
-            text = self._call_ollama(messages, system)
+            route, text = call_with_fallback(self.breaker, primary, fallback)
         except Exception as exc:
+            if not failure:
+                raise
+            if not ollama_failed:
+                # An error the breaker does not count (missing key, 4xx): still fall back.
+                log.warning("Primary provider failed (%s); falling back to Ollama", failure[0])
+                try:
+                    text = self._call_ollama(messages, system)
+                except Exception as exc2:
+                    ollama_failed.append(exc2)
+                else:
+                    return ChatResult(
+                        text, "ollama", self.ollama_model, True, failure[0], "ollama_fallback"
+                    )
             raise LLMRouterError(
-                f"Both providers failed (claude: {reason}, ollama: {type(exc).__name__})"
+                f"Both providers failed (claude: {failure[0]}, "
+                f"ollama: {type(ollama_failed[0]).__name__})"
             ) from exc
-        return ChatResult(
-            text, "ollama", self.ollama_model, fallback_used=True, fallback_reason=reason
-        )
+        if route == "primary":
+            return ChatResult(text, "claude", self.claude_model, fallback_used=False)
+        log.warning("Primary provider unavailable (%s); served by Ollama", failure[0])
+        return ChatResult(text, "ollama", self.ollama_model, True, failure[0], "ollama_fallback")
 
     def _call_claude(
         self,
@@ -129,6 +170,7 @@ class LLMRouter:
         }
         if system:
             kwargs["system"] = system
+        kwargs["extra_headers"] = zdr_headers()  # P03: request zero data retention
         resp = self._anthropic.messages.create(**kwargs)
         return "".join(b.text for b in resp.content if getattr(b, "type", None) == "text")
 

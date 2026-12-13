@@ -13,8 +13,8 @@ Not wired per request, on purpose (see docs/PROGRESS.md "Status"):
     ``l1_gateway.make_p01_check`` is a second copy and stays unwired.
   * P09: the account check is unwired because its assignment table is empty by default,
     so wiring it would deny every account. Only the document ACL and tenant checks run.
-Not yet invoked at runtime (the function exists; see the handoff): P02 breaker
-(``l1_gateway.call_with_fallback``), P03 private-endpoint and ZDR checks, P15 MCP startup scan.
+Wired outside the per-request pipeline: P02 breaker in llm_router, P03 ZDR header on Claude calls;
+P03 endpoint and P15 MCP checks via ``startup.run_startup_checks`` (the API must call it).
 """
 
 from __future__ import annotations
@@ -40,12 +40,12 @@ PRD_CONTROLS: tuple[Control, ...] = (
     Control(
         "P02", 1, "rate limit, token budget, request size, tool-call cap, circuit breaker", "request",
         (m.c01_request_size, m.c02_rate_limit, m.c03_token_budget, m.c19_execution_limits),
-        enforced_by="breaker: l1_gateway.call_with_fallback (not yet called by llm_router)",
+        enforced_by="breaker: l1_gateway.call_with_fallback, called by llm_router.LLMRouter.chat (tests/test_startup_and_breaker.py)",
     ),
     Control(
         "P03", 1, "private endpoints, ZDR header, model allowlist", "request",
         (m.c04_model_allowlist,),
-        enforced_by="startup: l1_gateway.assert_private_endpoints (not yet called); ZDR: zdr_headers (not yet sent)",
+        enforced_by="startup: guardrails.startup.run_startup_checks -> l1_gateway.assert_private_endpoints (caller must invoke); ZDR: zdr_headers sent by llm_router",
     ),
     # L2 Input
     Control(
@@ -91,7 +91,7 @@ PRD_CONTROLS: tuple[Control, ...] = (
     Control("P14", 4, "human-in-the-loop (requires_compliance_hitl)", "request", (m.c16_hitl_flag,)),
     Control(
         "P15", 4, "MCP pinning and tool-description scan", "request", (),
-        enforced_by="startup: l4_tool.assert_mcp_startup + app/guardrails/mcp_pins.py (not yet called at startup)",
+        enforced_by="startup: guardrails.startup.run_startup_checks -> l4_tool.assert_mcp_startup + mcp_pins.py (caller must invoke; hashes not yet pinned, reported as unpinned)",
     ),
     # L5 Sandbox
     Control(

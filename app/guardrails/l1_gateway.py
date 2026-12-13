@@ -33,6 +33,7 @@ VIRTUAL_KEY_PREFIX = "stk-vk-"
 
 # --------------------------------------------------------------------------- P03 config
 ZDR_HEADER = "X-Zero-Data-Retention"  # PLACEHOLDER: confirm the real header name with the provider
+OLLAMA_INTERNAL_HOSTS_ENV = "OLLAMA_INTERNAL_HOSTS"  # comma list of internal-network hostnames
 CLAUDE_HOST_ALLOWLIST = frozenset({"api.anthropic.com", "llmproxy.ustrnd.com"})
 _RFC1918_NETS = (
     ipaddress.ip_network("10.0.0.0/8"),
@@ -340,6 +341,10 @@ def _hostname(url: str) -> str | None:
 
 def _is_private_ollama_host(host: str) -> bool:
     if host in {"localhost", "127.0.0.1"}:
+        return True
+    # Compose service names on an internal-only network (e.g. "ollama") are not IPs.
+    internal = {h.strip().lower() for h in os.getenv(OLLAMA_INTERNAL_HOSTS_ENV, "").split(",") if h.strip()}
+    if host in internal:
         return True
     try:
         ip = ipaddress.ip_address(host)
