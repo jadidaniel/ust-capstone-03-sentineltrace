@@ -212,9 +212,7 @@ def test_erase_is_disabled_until_the_box_is_ticked(app):
     assert any("No cases yet" in i.value for i in app.info)
 
 
-@pytest.mark.xfail(strict=False, reason="needs workstream A")
 def test_officer_edit_with_a_test_pan_is_refused_and_never_rendered(app):
-    # TEMPORARY xfail: needs workstream A's review-text guard (P18). Remove the mark after the merge.
     draft_9042(app)
     app.sidebar.text_input[1].set_value(OFFICER)
     app.run()
@@ -231,9 +229,7 @@ def test_officer_edit_with_a_test_pan_is_refused_and_never_rendered(app):
     assert "4111" not in everything
 
 
-@pytest.mark.xfail(strict=False, reason="needs workstream B")
 def test_guardrails_tab_lists_p01_to_p24_and_the_controls_metric(app):
-    # TEMPORARY xfail: needs workstream B's GET /guardrails. Remove the mark after the merge.
     assert not app.exception
     metrics = {m.label: m.value for m in app.metric}
     assert metrics["Controls"] == "24"
