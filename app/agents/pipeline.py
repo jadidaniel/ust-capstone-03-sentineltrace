@@ -24,7 +24,7 @@ from app.aml_engine import SANCTIONS_CSV, TXN_CSV
 from app.audit import audit_span
 from app.guardrails.middleware import GatewayState
 from app.llm_router import LLMRouter
-from app.sar_assistant import SARAssistant, SARDraft, SARError
+from app.sar_assistant import SARAssistant, SARDraft, SARError, safe_account_ref
 from app.sar_schema import build_sar_payload, validate_sar
 
 
@@ -127,7 +127,7 @@ class InvestigationPipeline:
                 {"account_id": account_id, "analyst_id": analyst_id, "case_id": case_id, "steps": {}}
             )
             if "draft" not in final:
-                raise SARError(f"no findings for account {account_id}")
+                raise SARError(f"no findings for account {safe_account_ref(account_id)}")
 
             result = PipelineResult(
                 case_id,

@@ -3,7 +3,7 @@
     "ledger_db": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["mcp-server-sqlite@2025.4.25", "--db-path", "${CLAUDE_PROJECT_DIR:-.}/data/aml_ledger.db"]
+      "args": ["--with=mcp<2", "mcp-server-sqlite@2025.4.25", "--db-path", "${CLAUDE_PROJECT_DIR:-.}/data/aml_ledger.db"]
     },
     "aml_policies": {
       "type": "stdio",

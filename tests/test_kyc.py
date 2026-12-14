@@ -785,3 +785,26 @@ def test_rejected_screening_span_carries_field_names_and_counts_only(api):
     assert attrs["fields"] == "full_name,address" and attrs["field_count"] == 2
     blob = " ".join(str(v) for v in attrs.values())
     assert "R2D2" not in blob and value not in blob
+
+
+def test_fr12_image_prompt_through_the_api_carries_no_name_address_or_mobile(tmp_path, monkeypatch):
+    """FR-12 acceptance: the model sees images and entity IDs only, whatever the customer typed."""
+    monkeypatch.setenv("IMAGE_SCREENING_ENABLED", "true")
+    sent = []
+
+    class Spy(FakeRouter):
+        def chat(self, messages, system=None, max_tokens=1024):
+            sent.append((system or "") + json.dumps(messages, default=str))
+            return super().chat(messages, system, max_tokens)
+
+    pipeline = InvestigationPipeline(
+        router=Spy(image_text=json.dumps({"entity_id": None, "confidence": 0.9})),
+        officers=frozenset({OFFICER}),
+        guard_state=GatewayState(audit_path=tmp_path / "a.jsonl"),
+    )
+    client = TestClient(create_app(secret=SECRET, officers=frozenset({OFFICER}), pipeline=pipeline, mock_issuer=True))
+    assert screen(client, photo=photo_bytes()).status_code == 201
+    assert sent, "the image path never called the model"
+    everything = " ".join(sent)
+    for personal in ("Priya", "Sample", "Test Street", "Nowhere", "98765", "43210"):
+        assert personal not in everything

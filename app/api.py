@@ -55,7 +55,7 @@ from app.kyc_screening import (
     MAX_PHOTO_BYTES,
 )
 from app.llm_router import LLMRouter
-from app.sar_assistant import SARError, SARPermissionError, SARStateError
+from app.sar_assistant import SARError, SARPermissionError, SARStateError, safe_account_ref
 
 ROLES = ("analyst", "officer")
 TOKEN_TTL_S = 3600
@@ -294,6 +294,17 @@ def create_app(
                 "expires_in": TOKEN_TTL_S,
             }
 
+    @app.get("/health/providers")
+    def provider_health(user: Auth) -> dict[str, str]:
+        """Claude and Ollama status words only (no model call, no secrets). ``unknown`` if the router cannot say."""
+        router = getattr(getattr(pipeline, "drafter", None), "router", None)
+        status = getattr(router, "status", None)
+        try:
+            result = status() if callable(status) else {}
+        except Exception:
+            result = {}
+        return {k: str(result.get(k, "unknown")) for k in ("claude", "ollama")}
+
     # ------------------------------------------------------------------ ledger views
     @app.get("/findings")
     def findings(user: Auth) -> list[dict[str, Any]]:
@@ -314,7 +325,7 @@ def create_app(
         allowed = allowed_accounts(user)
         if allowed is not None and body.account_id not in allowed:
             with audit_span(
-                "access.denied", case_id="none", actor=user.user_id, control="P09", account_id=body.account_id
+                "access.denied", case_id="none", actor=user.user_id, control="P09", account_id=safe_account_ref(body.account_id)
             ):
                 pass
             raise HTTPException(403, "account is not assigned to this user")

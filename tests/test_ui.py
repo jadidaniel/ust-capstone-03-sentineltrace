@@ -627,3 +627,64 @@ def test_kyc_server_photo_error_shows_inline_from_the_real_api(app):
     click(app, "Screen customer")
     assert any("Fix the fields marked above" in e.value for e in app.error)
     assert "photo" in app.session_state["kyc_errors"]
+# ---------------------------------------------------------------- provider health pills
+def _header_pills(at):
+    return " ".join(m.value for m in at.markdown if "pill" in m.value)
+
+
+def test_header_shows_unknown_provider_pills_when_the_router_cannot_report(app):
+    pills = _header_pills(app)  # the fake router has no status(), so the API answers "unknown"
+    assert "Claude status unknown" in pills and "Ollama status unknown" in pills
+
+
+def _app_with_provider_status(api, status):
+    client = ApiClient(http=api)
+    client.provider_status = lambda: status
+    at = AppTest.from_file(str(UI), default_timeout=60)
+    at.session_state["api_client"] = client
+    at.run()
+    return sign_in(at, "analyst-1")
+
+
+def test_provider_pills_cover_each_status(api):
+    pills = _header_pills(_app_with_provider_status(api, {"claude": "circuit_open", "ollama": "up"}))
+    assert "Claude paused, using Ollama" in pills and "Ollama fallback up" in pills
+    assert "pill-warn" in pills and "pill-ok" in pills
+    pills = _header_pills(_app_with_provider_status(api, {"claude": "ready", "ollama": "down"}))
+    assert "Claude ready" in pills and "Ollama fallback down" in pills
+
+
+def test_provider_pills_never_echo_server_text(api):
+    pills = _header_pills(_app_with_provider_status(api, {"claude": "<script>x</script>", "ollama": "weird"}))
+    assert "script" not in pills and "weird" not in pills and pills.count("status unknown") == 2
+
+
+def test_provider_route_needs_a_token_and_returns_status_words_only(api):
+    assert api.get("/health/providers").status_code == 401
+    token = api.post("/auth/login", json={"username": "analyst-1", "password": PASSWORD}).json()["access_token"]
+    body = api.get("/health/providers", headers={"Authorization": f"Bearer {token}"}).json()
+    assert set(body) == {"claude", "ollama"}
+
+
+def test_router_status_reports_claude_config_and_ollama_reachability_without_a_model_call():
+    from app.llm_router import LLMRouter
+
+    def stub(request):
+        assert request.url.path == "/api/tags"  # the only thing status() may call
+        return httpx.Response(200, json={"models": []})
+
+    http = httpx.Client(transport=httpx.MockTransport(stub))
+    assert LLMRouter(env={}, http_client=http).status() == {"claude": "not_configured", "ollama": "up"}
+    down = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(503)))
+    keyed = LLMRouter(env={"ANTHROPIC_API_KEY": "sk-ant-test-only"}, http_client=down)
+    assert keyed.status() == {"claude": "ready", "ollama": "down"}
+    for _ in range(3):
+        keyed.breaker.record_failure()
+    assert keyed.status()["claude"] == "circuit_open"
+
+
+def test_the_primary_button_wraps_instead_of_clipping():
+    from ui import theme
+
+    css = theme.CSS if hasattr(theme, "CSS") else ""
+    assert "min-height" in css and "overflow-wrap" in css

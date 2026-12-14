@@ -25,6 +25,7 @@ h1, [data-testid="stHeading"] h1 { font-weight: 650 !important; font-size: 1.55r
 h2, h3, [data-testid="stHeading"] h2, [data-testid="stHeading"] h3 { font-weight: 600 !important;
   font-size: 1.1rem !important; letter-spacing: -0.005em; color: #14213D !important; }
 .stButton > button p { white-space: normal; line-height: 1.25; }
+.stButton > button { height: auto; min-height: 2.5rem; overflow-wrap: anywhere; }
 h3 { font-size: 1.05rem; margin: 1.3rem 0 0.5rem 0; }
 p, label, li { color: #2B3445; }
 .page-sub { font-size: 0.9rem; color: #667085; margin: 0.15rem 0 1.1rem 0; }

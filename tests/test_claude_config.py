@@ -160,3 +160,33 @@ def test_claude_md_carries_the_prd_domain_rules():
     text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
     for needle in ("Mask all PANs, IBANs, SSNs and Aadhaar", "Never auto-file a SAR", "txn_id", "mcp_pins"):
         assert needle in text
+
+
+def test_shipped_lock_pins_every_configured_server_and_the_denied_write_tools():
+    """P15: every .mcp.json server has pinned hashes, so STARTUP_GUARDS=enforce can start."""
+    config = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))
+    lock = mcp_pins.load_lock()
+    assert set(config["mcpServers"]) <= set(lock)
+    assert all(len(h) == 64 for hashes in lock.values() for h in hashes.values())
+    settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    for rule in settings["permissions"]["deny"]:
+        _, server, tool = rule.split("__", 2)
+        assert tool in lock[server], f"denied tool {rule} is not in the pinned tool list"
+
+
+def test_shipped_startup_check_reports_pinned_but_not_scanned():
+    """Hashes are pinned, so P15 is no longer 'unpinned'. Enforce mode still refuses to start because the
+    API never launches the MCP servers, so it cannot compare descriptions (only P15 is the reason)."""
+    from app.guardrails.startup import StartupChecksFailed, check_mcp_startup, run_startup_checks
+
+    assert check_mcp_startup().status == "not_scanned"
+    with pytest.raises(StartupChecksFailed) as exc:
+        run_startup_checks(env={"OLLAMA_URL": "http://ollama:11434"}, enforce=True)
+    assert [c.control for c in exc.value.result.checks if not c.ok] == ["P15"]
+
+
+def test_ledger_server_launch_constrains_the_mcp_dependency_and_stays_lint_clean():
+    """mcp-server-sqlite@2025.4.25 crashes on mcp 2.x (no list_resources); the launch must cap it."""
+    config = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))
+    assert "--with=mcp<2" in config["mcpServers"]["ledger_db"]["args"]
+    assert mcp_pins.lint_mcp_config(config) == []

@@ -13,6 +13,7 @@ model output cannot inject markup (#22). The only HTML rendered comes from ui/th
 import io
 import re
 import sys
+import time
 import unicodedata
 from datetime import date
 from pathlib import Path
@@ -113,9 +114,38 @@ def render_sidebar(client: ApiClient) -> None:
         )
 
 
-def render_header() -> None:
+PROVIDER_PILLS = {
+    ("claude", "ready"): ("Claude ready", "ok"),
+    ("claude", "recovering"): ("Claude recovering", "warn"),
+    ("claude", "circuit_open"): ("Claude paused, using Ollama", "warn"),
+    ("claude", "not_configured"): ("Claude not configured", "danger"),
+    ("ollama", "up"): ("Ollama fallback up", "ok"),
+    ("ollama", "down"): ("Ollama fallback down", "warn"),
+}
+PROVIDER_CACHE_S = 30
+
+
+def provider_pills(status: dict[str, str]) -> list[str]:
+    """One pill per provider; an unrecognised word shows as a neutral 'unknown', never raw server text."""
+    return [
+        theme.pill(*PROVIDER_PILLS.get((name, status.get(name, "")), (f"{name.title()} status unknown", "neutral")))
+        for name in ("claude", "ollama")
+    ]
+
+
+def render_header(client: ApiClient | None = None) -> None:
     st.title(APP_TITLE)
     theme.show_subtitle("Detect, investigate and draft suspicious activity reports with a human in the loop.")
+    if client is None:
+        return
+    cached = st.session_state.get("provider_status")
+    if not cached or time.time() - cached[0] > PROVIDER_CACHE_S:
+        try:
+            status = client.provider_status()
+        except (ApiError, httpx.HTTPError):
+            status = {}
+        cached = st.session_state["provider_status"] = (time.time(), status)
+    theme.show_pills(*provider_pills(cached[1]))
 
 
 def render_findings(findings: list[dict], screening: list[dict], transactions: list[dict]) -> None:
@@ -209,7 +239,7 @@ def render_sar_tab(client: ApiClient, findings: list[dict], screening: list[dict
         return
     with st.container(border=True):
         st.markdown("**New investigation**")
-        pick, go = st.columns([3, 2], vertical_alignment="bottom")
+        pick, go = st.columns([2, 2], vertical_alignment="bottom")
         account = pick.selectbox("Flagged account", accounts)
         if go.button("Investigate and draft SAR", type="primary"):
             try:
@@ -377,7 +407,7 @@ def main() -> None:
         render_login(client)
         st.stop()
     render_sidebar(client)
-    render_header()
+    render_header(client)
 
     try:
         findings = client.findings()

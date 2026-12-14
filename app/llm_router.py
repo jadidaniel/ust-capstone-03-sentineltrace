@@ -16,7 +16,7 @@ import httpx
 from anthropic import Anthropic
 from dotenv import load_dotenv
 
-from app.guardrails.l1_gateway import CircuitBreaker, call_with_fallback, should_fallback, zdr_headers
+from app.guardrails.l1_gateway import OPEN, CircuitBreaker, call_with_fallback, should_fallback, zdr_headers
 
 log = logging.getLogger(__name__)
 
@@ -95,6 +95,24 @@ class LLMRouter:
 
         self.breaker = breaker or CircuitBreaker()  # P02
         self._http = http_client or httpx.Client(timeout=self.ollama_timeout)
+
+    def status(self) -> dict[str, str]:
+        """Provider health for the UI. Makes no model call, so it costs no tokens.
+
+        Claude: ``not_configured`` (no key), ``circuit_open`` (breaker open), ``recovering`` (half-open) or
+        ``ready`` (configured and breaker closed; this does not prove the proxy is reachable).
+        Ollama: ``up`` if its tag list answers within two seconds, otherwise ``down``.
+        """
+        if self._anthropic is None:
+            claude = "not_configured"
+        else:
+            state = self.breaker.state
+            claude = "circuit_open" if state == OPEN else "ready" if state == "closed" else "recovering"
+        try:
+            ollama = "up" if self._http.get(f"{self.ollama_url}/api/tags", timeout=2).status_code == 200 else "down"
+        except Exception:
+            ollama = "down"
+        return {"claude": claude, "ollama": ollama}
 
     def chat(
         self,

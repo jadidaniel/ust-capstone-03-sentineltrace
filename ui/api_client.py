@@ -120,6 +120,10 @@ class ApiClient:
         """Audit events for a case: action, actor_id, timestamp, status."""
         return self._call("GET", f"/cases/{case_id}/audit")
 
+    def provider_status(self) -> dict[str, str]:
+        """Claude and Ollama health words (ready, up, down, ...); no model call is made."""
+        return self._call("GET", "/health/providers")
+
     # customer onboarding (KYC)
     def onboarding_meta(self) -> dict:
         """Countries, document types, document rules and allowed values for the onboarding form."""

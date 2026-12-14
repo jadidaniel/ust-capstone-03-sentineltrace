@@ -1,7 +1,7 @@
 # SentinelTrace progress and handoff
 
 Read this first in a new session, then `docs/PRD.md` (requirements) and `CLAUDE.md` (rules).
-Last updated: 2026-12-14 (PRD v1.1 pass done on `feature-ui-latest`; offline suite 685 passed, 2 xfailed). Update the "Status", "Next steps" and "State of the repo" sections whenever you finish a step.
+Last updated: 2026-12-14 (release-gate pass: masking capture suite and eval gate done, uncommitted; offline suite 858 passed, 2 xfailed). Update the "Status", "Next steps" and "State of the repo" sections whenever you finish a step.
 
 ## State of the repo
 - Integration work lives on feature branches; the shared remote is the team repo `jadidaniel/ust-capstone-03-sentineltrace`. Check `git branch -a` for the current state.
@@ -24,7 +24,7 @@ Last updated: 2026-12-14 (PRD v1.1 pass done on `feature-ui-latest`; offline sui
 | FR-01 ledger features (DuckDB) | Done | `app/aml_engine.py` |
 | FR-02 typology flags | Mostly: findings carry account, txn_ids, typology, severity; no per-flag timestamp field yet | `aml_engine.Finding` |
 | FR-03 sanctions fuzzy match | Done: score + match type, configurable threshold (`SANCTIONS_MATCH_THRESHOLD`); shared `similarity()` helper | `aml_engine.screen_hits` |
-| FR-04 masking (PAN Luhn, IBAN mod-97, Aadhaar Verhoeff, SSN) | Done incl. evasion probes. Pipeline-level "0 unmasked in captured prompts" suite still to write | `app/guardrails/middleware.py`, `tests/test_masking.py` |
+| FR-04 masking (PAN Luhn, IBAN mod-97, Aadhaar Verhoeff, SSN) | Done incl. evasion probes and the pipeline-level capture suite (`tests/test_masking_pipeline.py`) | `app/guardrails/middleware.py`, `tests/test_masking.py` |
 | FR-05 5Ws SAR, grounded | Done: all 5 parts, known txn_ids, ledger amounts only (+ the $10,000 CTR threshold); edits pass the same check | `app/sar_assistant.py`, `app/guardrails/groundedness.py`, `app/sar_schema.py` |
 | FR-06 HITL, no filing without officer | Done: `requires_compliance_hitl` pinned true; `POST /cases/{id}/file` returns 403 unless a listed officer approved; filing is an internal record only (never sent to a regulator) | `app/api.py`, `sar_assistant.py`, `sar_schema.py`, `tests/test_api.py` |
 | FR-07 Claude -> Ollama failover | Done. The router result carries `provider_label` (`ollama_fallback`); the raw `provider` field is still `ollama` | `app/llm_router.py` |
@@ -36,7 +36,7 @@ Last updated: 2026-12-14 (PRD v1.1 pass done on `feature-ui-latest`; offline sui
 | FR-13 Guardrail status view | Done: `GET /guardrails` (authenticated; 24 controls, startup checks, assignment and rate-limit state, no secrets) API route only (the UI tab was removed on request: not needed by end users) | `app/api.py` |
 | FR-14 Account assignment (P09) | Done: `ACCOUNT_ASSIGNMENTS_FILE`; analysts see and draft only for assigned accounts, 403 otherwise; officers see all; no file means all accounts (dev default) | `app/api.py`, `guardrails/l3_rag.py` |
 
-Claude capabilities (PRD table): CLAUDE.md done; skills `aml-typology-check` + `sar-narrative-drafter` done; subagents `.claude/agents/*` done; `.mcp.json` pinned (lint passes) but **tool-description hashes not yet pinned**; hooks wired in `.claude/settings.json` (MCP tools only); `/investigate-txn` done.
+Claude capabilities (PRD table): CLAUDE.md done; skills `aml-typology-check` + `sar-narrative-drafter` done; subagents `.claude/agents/*` done; `.mcp.json` pinned (lint passes) and **tool hashes pinned 2026-12-14** (16 filesystem tools, 6 SQLite tools); hooks wired in `.claude/settings.json` (MCP tools only); `/investigate-txn` done.
 
 Guardrails: **one registry, PRD numbering.** `app/guardrails/prd_registry.py` holds the 24 controls P01-P24 (the PRD table). Each control runs its checks in order; controls with no per-request check name where they are enforced (`enforced_by`). The old C01-C24 registry is gone: its checks are now listed under the PRD id (e.g. C07/C08 are under P05). `tests/test_guardrails_24.py` checks the 24 ids, layer counts, run order and that each control is enforced somewhere. Request phase: 17 controls (P01-P17). Response phase: 7 (P18-P24).
 - **Runs per request:** P02 limits, P03 model allowlist, P04 redaction, P05 injection, P06 topic, P07 harm, P09 document ACL and tenant (account check unwired), P10 spotlight, P12 OBO, P13 policy and tool allowlist, P14 HITL flag, P17 egress; response P18 DLP then masking, P19 link filter, P20 groundedness, P21 canary, P23 AI label, P24 audit.
@@ -45,7 +45,7 @@ Guardrails: **one registry, PRD numbering.** `app/guardrails/prd_registry.py` ho
 
 ## Frontend merge from `feature-ui-initial` (2026-12-13)
 - **Ported (uncommitted):** `ui/theme.py`, `.streamlit/config.toml`, `tests/test_theme.py`; theme, brand, summary cards, status pills and readable headers applied to `ui/streamlit_app.py`; `Dockerfile` copies `.streamlit`. Offline suite: 567 pass.
-- **Decided (2026-12-14):** the peer's FastAPI service (`app/api.py`) is the API. The earlier feature-branch contract, mock API, draft API and their contract tests were removed; the red-team/eval-gate tests were brought over and kept (`feature-ui-latest`). Still open: the UI polish from the feature branch (single-view radio instead of `st.tabs`, Claude/Ollama health pills).
+- **Decided (2026-12-14):** the peer's FastAPI service (`app/api.py`) is the API. The earlier feature-branch contract, mock API, draft API and their contract tests were removed; the red-team/eval-gate tests were brought over and kept (`feature-ui-latest`). The single-view radio from the feature branch was dropped (the PRD requires tabs); the health pills were ported.
 - Next: port the remaining UI polish, close FR-07 (surface `provider_label`), then the timing run.
 
 ## Remaining-tasks pass (2026-12-13, uncommitted)
@@ -69,13 +69,25 @@ Built from the peer plan (`docs/PLAN.md`) as three parallel workstreams, reviewe
 - **Policy:** no ID number field was added, and nothing format-validates or stores an ID number (organisation rule). Real PAN or Aadhaar verification would need an exception from the administrators.
 - **Tests:** 833 passed, 2 xfailed (the known router and model-name gaps).
 
+## Release-gate pass (2026-12-14, uncommitted)
+- **`tests/test_masking_pipeline.py` (new, 9 tests):** the 11 synthetic probes are planted in a ledger and captured at the full `InvestigationPipeline` (including a re-ask), at the HTTP body the real router sends to Ollama on failover, and across the API (responses, export, audit trail, spans, audit file). 0 leaks; failures name probe names only.
+- **Bug found and fixed:** `POST /cases` echoed a card-shaped `account_id` in its 400 error and in the `access.denied` span. Added `safe_account_ref()` in `app/sar_assistant.py`; only ledger-shaped IDs (`ACC-<digits>`) are echoed now (NFR-03).
+- **`tests/test_eval_gate.py` extended (+7 tests):** full-pipeline masking and draft checks, FR-01 acceptance, static compose checks, registry of 24 controls, and `GATE_MAP`, which fails if a PRD section 14 line is not mapped to tests that exist.
+- PRD FR-04 and two section 14 boxes updated. Still open in section 14: the forced-failure and ACC-9042 timing live runs, and the Docker run.
+
+## MCP pinning and UI polish (2026-12-14, uncommitted)
+- **MCP hashes:** `policies/mcp_tool_hashes.json` now holds hashes for `aml_policies` (16 tools) and `ledger_db` (6 tools), taken from each server's `tools/list` and re-verified. `uv` was installed with `pip install --user uv` for this.
+- **`ledger_db` launch fixed:** `mcp-server-sqlite@2025.4.25` does not pin its `mcp` dependency and crashed on `mcp` 2.x (`list_resources` missing), which is why the server failed to connect. `.mcp.json` now passes `--with=mcp<2` (the lint still passes). `data/aml_ledger.db` was rebuilt with `scripts/build_ledger_db.py` (git-ignored).
+- **Finding:** `STARTUP_GUARDS=enforce` still refuses to start: P15 reports `not_scanned` because the API never launches the MCP servers, so it cannot compare descriptions. Pins exist; to run enforce mode, either scan the servers at startup or accept `not_scanned` as passing. Left as is, decision needed.
+- **UI:** `st.tabs` kept (the PRD requires tabs; a single-view radio was tried and reverted); header pills for Claude and Ollama from the new `GET /health/providers` and `LLMRouter.status()` (no model call, 30 s cache in the UI); the primary button wraps instead of clipping.
+
 ## Next steps (suggested order)
 1. ~~Run `pytest` and commit the work~~ **Done 2026-12-13**: offline `pytest` gives 552 passed, 3 deselected (554 after step 2). The work is committed (`d65a787`) and sits on `feat-sentineltrace-kyc-ui`.
 2. Browser walk-through: **partly done 2026-12-14** (see the PRD v1.1 pass). Still to do: the drafting, officer edit, approve, file and export path with a real model, and image screening, both regression-phase items.
 3. **Align the 24 controls with the PRD table**: **Done 2026-12-13 (registry only).** One registry in `prd_registry.py` with P01-P24; duplicate C-checks merged under PRD ids; 554 offline tests pass. Still open: wire the three gaps in the Status section (breaker into `llm_router`, the private-endpoint check and ZDR header on Claude calls, and the MCP startup scan), and decide on P09 (assignment source) and P01 virtual keys.
 4. **Release gate**: `tests/test_eval_gate.py` (PRD acceptance list) + a red-team suite capturing real prompts through the pipeline and asserting 0 unmasked identifiers; groundedness test set; timing check for ACC-9042; onboarding red-team set (alias, address-only, near names, unrelated names).
 5. **Persistence**: SAR cases and onboarding records are in memory only and are lost on restart. Decide on a store before any multi-user demo.
-6. Pin MCP tool hashes: run each MCP server once, export `tools/list` JSON, then `python -m app.guardrails.mcp_pins pin <server> <tools.json>`. Needs `uv` (`pip install uv`) for the SQLite server; on native Windows `npx` may need a `cmd /c` wrapper.
+6. ~~Pin MCP tool hashes~~ **Done 2026-12-14.** Open: decide how P15 should pass in enforce mode (see the MCP pinning section).
 7. Build and run the compose stack where Docker is running (it was not here): `docker compose -f docker-compose.prod.yml up -d --build`. Confirm non-root, no direct internet from `api` or `app`, Ollama model preloaded, `API_TOKEN_SECRET` and `COMPLIANCE_OFFICERS` set in `.env`.
 8. Regression (only when asked): `pytest -m live` (Claude proxy, full pipeline on ACC-9042 under 3 min, forced Ollama fallback under 3 min), plus an image-screening run with real vision-capable models on the placeholder set.
 9. Open PRD questions still to confirm with the team: `ollama_fallback` label, Aadhaar/SSN formats in mock data, connectors (assumed out of scope), whether to add an OTel collector, whether a React/Angular front end is required (currently post-MVP), and whether any government ID number matching is approved (currently excluded).

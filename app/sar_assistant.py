@@ -26,6 +26,7 @@ from app.guardrails.middleware import (
     OBOToken,
 )
 from app.guardrails.groundedness import TXN_ID_RE, ungrounded_amounts
+from app.guardrails.l3_rag import ACCOUNT_ID_RE
 from app.guardrails.review_text import check_review_text
 from app.llm_router import LLMRouter
 from app.sar_schema import missing_sections, parse_5ws
@@ -41,6 +42,11 @@ PROMPT_TEMPLATE = (
     "Use only the transactions and findings in the documents. Cite every fact with its txn_id, "
     "for example T001. Do not include card numbers or personal identifiers."
 )
+
+
+def safe_account_ref(account_id: str) -> str:
+    """Account ID for messages and spans: only a ledger-shaped ID is echoed (NFR-03, no raw values)."""
+    return account_id if ACCOUNT_ID_RE.fullmatch(account_id or "") else "(unrecognised account reference)"
 
 
 class SARError(Exception):
@@ -110,7 +116,7 @@ class SARAssistant:
     def _draft(self, account_id: str, analyst_id: str, case_id: str) -> SARDraft:
         findings = [f for f in self.report.findings if f.account_id == account_id]
         if not findings:
-            raise SARError(f"no findings for account {account_id}")
+            raise SARError(f"no findings for account {safe_account_ref(account_id)}")
         txns = [t for t in self.report.transactions if t["account_id"] == account_id]
         known_ids = {t["txn_id"] for t in txns} | {tid for f in findings for tid in f.txn_ids}
 
