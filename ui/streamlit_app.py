@@ -57,14 +57,12 @@ def sign_out(client: ApiClient, notice: str = "") -> None:
 def render_login(client: ApiClient) -> None:
     """Sign-in page. The API checks the password and decides the role; nothing here chooses one."""
     theme.hide_sidebar()
+    theme.inject_login()
     _, centre, _ = st.columns([1, 1.1, 1])
     with centre:
         st.markdown(theme.login_wordmark(), unsafe_allow_html=True)
         st.title(APP_TITLE)
         theme.show_subtitle("Sign in to review flagged accounts and suspicious activity reports.")
-        st.markdown('<style>[data-testid="stHeading"] { justify-content: center; text-align: center; }'
-                    '[data-testid="stHeading"] h1 { text-align: center; font-size: 1.2rem !important; }'
-                    ".page-sub { text-align: center; }</style>", unsafe_allow_html=True)
         if notice := st.session_state.pop("login_notice", ""):
             st.info(notice)
         with st.form("sign-in", border=True):
@@ -172,7 +170,7 @@ def render_screening(screening: list[dict]) -> None:
     )
 
 
-def render_sar_tab(client: ApiClient, findings: list[dict]) -> None:
+def render_sar_tab(client: ApiClient, findings: list[dict], screening: list[dict], transactions: list[dict]) -> None:
     accounts = sorted({f["account_id"] for f in findings})
     if not accounts:
         st.info("No flagged accounts, so there is nothing to draft.")
@@ -204,10 +202,41 @@ def render_sar_tab(client: ApiClient, findings: list[dict]) -> None:
         counts[key] = counts.get(key, 0) + 1
     st.caption(" \u00b7 ".join(f"{theme.STATUS_LABEL.get(k, theme.nice(k))}: {n}" for k, n in counts.items()))
     for case in cases[::-1]:
-        render_case(case, client)
+        render_case(case, client, findings, screening, transactions)
 
 
-def render_case(case: dict, client: ApiClient) -> None:
+def render_evidence(account: str, cited: list[str], findings: list[dict], screening: list[dict], transactions: list[dict]) -> None:
+    """Evidence beside the narrative, from data the page already loaded."""
+    ledger = {t["txn_id"]: t for t in transactions}
+    st.markdown("**Evidence**")
+    found = [ledger[i] for i in cited if i in ledger]
+    if found:
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Transaction": t["txn_id"],
+                        "Date": t.get("date", ""),
+                        "Counterparty": t.get("counterparty", ""),
+                        "Amount (USD)": t.get("amount_usd", ""),
+                    }
+                    for t in found
+                ]
+            ),
+            width="stretch",
+            hide_index=True,
+        )
+    st.caption(f"Cited: {', '.join(cited)}")
+    if any(i not in ledger for i in cited):
+        st.caption("Some cited transactions are not in the ledger.")
+    hits = [h for h in screening if h["account_id"] == account]
+    st.caption(f"Screening hits for this account: {len(hits)}" + "".join(f" \u00b7 {h['entity_name']} ({h['txn_id']})" for h in hits))
+    for f in findings:
+        if f["account_id"] == account:
+            st.caption(f"{theme.nice(f['typology'])} ({theme.nice(f['severity'])}): {f['summary']}")
+
+
+def render_case(case: dict, client: ApiClient, findings: list[dict], screening: list[dict], transactions: list[dict]) -> None:
     officer = client.is_officer
     payload, case_id = case["payload"], case["case_id"]
     status = "filed" if case["filed"] else payload["status"]
@@ -225,9 +254,6 @@ def render_case(case: dict, client: ApiClient) -> None:
             f"Drafted via {payload['provider']} in {case['elapsed_s']} s \u00b7 drafted by {payload['drafted_by']} \u00b7 "
             + " ".join(payload["labels"])
         )
-        for key, label in SECTION_LABELS.items():
-            st.text(f"{label}: {payload['narrative'].get(key, '')}")
-        st.caption(f"Cited: {', '.join(payload['cited_txn_ids'])}")
 
         def act(call, *args) -> None:
             try:
@@ -267,6 +293,14 @@ def render_case(case: dict, client: ApiClient) -> None:
                     )
                 except ApiError:
                     pass  # not a listed officer
+
+        left, right = st.columns([3, 2])
+        with left:
+            st.markdown("**Narrative**")
+            for key, label in SECTION_LABELS.items():
+                st.text(f"{label}: {payload['narrative'].get(key, '')}")
+        with right:
+            render_evidence(case["account_id"], payload["cited_txn_ids"], findings, screening, transactions)
 
         if officer:
             with st.expander("Erase case data"):
@@ -332,7 +366,7 @@ def main() -> None:
     with tab_screening:
         render_screening(screening)
     with tab_sar:
-        render_sar_tab(client, findings)
+        render_sar_tab(client, findings, screening, transactions)
     with tab_kyc:
         render_onboarding(client)
 

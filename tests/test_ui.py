@@ -302,3 +302,9 @@ def test_account_filter_narrows_the_findings_table(app):
     app.multiselect[0].select("ACC-9042")
     app.run()
     assert set(app.dataframe[0].value["Account"]) == {"ACC-9042"}
+
+
+def test_evidence_sits_beside_the_narrative_and_lists_the_cited_transactions(app):
+    draft_9042(app)
+    evidence = next(d.value for d in app.dataframe if "Transaction" in d.value.columns and "Amount (USD)" in d.value.columns)
+    assert {"T001", "T002"} <= set(evidence["Transaction"])
