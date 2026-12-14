@@ -22,9 +22,11 @@ from app.guardrails.middleware import (
     GatewayState,
     GuardContext,
     GuardrailPipeline,
+    GuardrailViolation,
     OBOToken,
 )
 from app.guardrails.groundedness import TXN_ID_RE, ungrounded_amounts
+from app.guardrails.review_text import check_review_text
 from app.llm_router import LLMRouter
 from app.sar_schema import missing_sections, parse_5ws
 
@@ -199,11 +201,17 @@ class SARAssistant:
     def edit(self, draft: SARDraft, officer_id: str, narrative: str) -> SARDraft:
         """Officer edit of the narrative. The edit is re-run through the same grounding gate
         as a model draft, so it cannot add an unknown txn_id or an amount missing from the ledger.
+        Before grounding, the text goes through ``check_review_text`` (injection, HTML, DLP,
+        external links), which blocks and never masks; a violation raises SARError (HTTP 400).
         The draft stays pending until the officer approves it."""
         with audit_span(
             "sar.review", case_id=draft.case_id, actor=officer_id, action="edit", account_id=draft.account_id
         ):
             self._review_gate(draft, officer_id)
+            try:
+                check_review_text(narrative)
+            except GuardrailViolation as exc:
+                raise SARError(f"guardrail {exc.control_id}: {exc.reason}") from None
             findings = [f for f in self.report.findings if f.account_id == draft.account_id]
             txns = [t for t in self.report.transactions if t["account_id"] == draft.account_id]
             known_ids = {t["txn_id"] for t in txns} | {tid for f in findings for tid in f.txn_ids}
