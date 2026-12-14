@@ -10,6 +10,10 @@ issuer and exists only when ``MOCK_OIDC_ENABLED=true``.
 "Filing" records the case as filed internally. It never submits anything to a regulator and never
 touches an account (CLAUDE.md: no auto-filing, no freezes).
 
+v1.1 hardening: per-user account assignment (P09, ``ACCOUNT_ASSIGNMENTS_FILE``), a per-user rate limit on
+``POST /cases`` and ``POST /onboarding/screen`` (P02, ``API_RATE_LIMIT_PER_MIN``), security headers on every
+response, and ``GET /guardrails`` (control registry and startup status, no secrets).
+
 Run:  uvicorn app.api:create_app --factory --host 0.0.0.0 --port 8000
 """
 
@@ -22,6 +26,7 @@ from typing import Annotated, Any
 
 import jwt
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -30,7 +35,9 @@ from app.agents.pipeline import PipelineResult
 from app.aml_engine import DATA_DIR, AMLReport, analyze
 from app.guardrails.startup import run_startup_checks
 from app.audit import audit_span, case_trail, configure_from_env
-from app.guardrails.middleware import GatewayState
+from app.guardrails.l3_rag import AccountAssignments
+from app.guardrails.middleware import GatewayState, RateLimiter
+from app.guardrails.prd_registry import PRD_CONTROLS
 from app.kyc_image import screen_face
 from app.kyc_screening import (
     KycInputError,
@@ -47,6 +54,13 @@ ROLES = ("analyst", "officer")
 TOKEN_TTL_S = 3600
 MIN_SECRET_LEN = 32
 ACCOUNT_PATTERN = r"^[A-Za-z0-9_-]{1,32}$"
+DEFAULT_RATE_LIMIT_PER_MIN = 10
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
 USER_PATTERN = r"^[A-Za-z0-9_.@-]{1,64}$"
 
 
@@ -134,6 +148,8 @@ def create_app(
     pipeline: InvestigationPipeline | None = None,
     report: AMLReport | None = None,
     mock_issuer: bool | None = None,
+    assignments: AccountAssignments | None = None,
+    rate_limit_per_min: int | None = None,
 ) -> FastAPI:
     secret = secret if secret is not None else os.getenv("API_TOKEN_SECRET", "")
     if len(secret) < MIN_SECRET_LEN:
@@ -142,6 +158,11 @@ def create_app(
         officers = frozenset(o.strip() for o in os.getenv("COMPLIANCE_OFFICERS", "").split(",") if o.strip())
     if mock_issuer is None:
         mock_issuer = os.getenv("MOCK_OIDC_ENABLED", "").lower() == "true"
+    if assignments is None and os.getenv("ACCOUNT_ASSIGNMENTS_FILE", "").strip():
+        assignments = AccountAssignments.from_json(os.environ["ACCOUNT_ASSIGNMENTS_FILE"].strip())
+    if rate_limit_per_min is None:
+        rate_limit_per_min = int(os.getenv("API_RATE_LIMIT_PER_MIN", "") or DEFAULT_RATE_LIMIT_PER_MIN)
+    limiter = RateLimiter(rate_limit_per_min, 60.0, time.time)
     if pipeline is None:
         configure_from_env()  # audit spans to AUDIT_SPAN_FILE or OTLP
         pipeline = InvestigationPipeline(router=LLMRouter(), officers=officers, guard_state=GatewayState())
@@ -180,6 +201,22 @@ def create_app(
 
     Officer = Annotated[User, Depends(require_officer)]
 
+    def allowed_accounts(user: User) -> frozenset[str] | None:
+        """None means every account (officer, or no assignments configured); else deny by default."""
+        if user.role == "officer" or assignments is None:
+            return None
+        return assignments.accounts_for(user.user_id)
+
+    def only_allowed(user: User, rows: list[Any], key) -> list[Any]:
+        allowed = allowed_accounts(user)
+        return rows if allowed is None else [r for r in rows if key(r) in allowed]
+
+    def rate_limited(user: Auth) -> None:
+        if not limiter.allow(user.user_id):
+            raise HTTPException(429, "rate limit exceeded", headers={"Retry-After": "60"})
+
+    Limited = Annotated[None, Depends(rate_limited)]
+
     def visible_case(case_id: str, user: User) -> PipelineResult:
         """Analysts see only the cases they drafted; officers see all. Others look like 404."""
         result = store.get(case_id)
@@ -187,9 +224,22 @@ def create_app(
             raise HTTPException(404, "case not found")
         return result
 
+    def unexpected_response(exc: Exception) -> JSONResponse:
+        return JSONResponse({"detail": f"internal error: {type(exc).__name__}"}, status_code=502)
+
     @app.exception_handler(Exception)
     async def unexpected(_: Request, exc: Exception) -> JSONResponse:
-        return JSONResponse({"detail": f"internal error: {type(exc).__name__}"}, status_code=502)
+        return unexpected_response(exc)
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next) -> Response:
+        try:
+            response = await call_next(request)
+        except Exception as exc:  # keep headers on errors too
+            response = unexpected_response(exc)
+        for name, value in SECURITY_HEADERS.items():
+            response.headers[name] = value
+        return response
 
     # ------------------------------------------------------------------ public
     @app.get("/health")
@@ -209,20 +259,28 @@ def create_app(
 
     # ------------------------------------------------------------------ ledger views
     @app.get("/findings")
-    def findings(_: Auth) -> list[dict[str, Any]]:
-        return [{**asdict(f), "first_timestamp": f.first_timestamp, "last_timestamp": f.last_timestamp} for f in get_report().findings]
+    def findings(user: Auth) -> list[dict[str, Any]]:
+        rows = only_allowed(user, get_report().findings, lambda f: f.account_id)
+        return [{**asdict(f), "first_timestamp": f.first_timestamp, "last_timestamp": f.last_timestamp} for f in rows]
 
     @app.get("/screening")
-    def screening(_: Auth) -> list[dict[str, Any]]:
-        return [asdict(h) for h in get_report().screening_hits]
+    def screening(user: Auth) -> list[dict[str, Any]]:
+        return [asdict(h) for h in only_allowed(user, get_report().screening_hits, lambda h: h.account_id)]
 
     @app.get("/transactions")
-    def transactions(_: Auth) -> list[dict[str, Any]]:
-        return get_report().transactions  # masked copies only
+    def transactions(user: Auth) -> list[dict[str, Any]]:
+        return only_allowed(user, get_report().transactions, lambda t: t.get("account_id"))  # masked copies only
 
     # ------------------------------------------------------------------ cases
     @app.post("/cases", status_code=201)
-    def create_case(body: CaseRequest, user: Auth) -> dict[str, Any]:
+    def create_case(body: CaseRequest, user: Auth, _limit: Limited) -> dict[str, Any]:
+        allowed = allowed_accounts(user)
+        if allowed is not None and body.account_id not in allowed:
+            with audit_span(
+                "access.denied", case_id="none", actor=user.user_id, control="P09", account_id=body.account_id
+            ):
+                pass
+            raise HTTPException(403, "account is not assigned to this user")
         try:
             result = pipeline.run(body.account_id, user.user_id)
         except SARError as exc:
@@ -338,6 +396,7 @@ def create_app(
     @app.post("/onboarding/screen", status_code=201)
     def onboarding_screen(
         user: Auth,
+        _limit: Limited,
         full_name: str = Form(...),
         mobile: str = Form(""),
         address: str = Form(""),
@@ -416,5 +475,27 @@ def create_app(
             with onboarding_lock:
                 onboarding.pop(kyc_id, None)
         return {"status": "erased", "id": kyc_id}
+
+    # ------------------------------------------------------------------ guardrail status (FR-13)
+    @app.get("/guardrails")
+    def guardrails(_: Auth) -> dict[str, Any]:
+        controls = [
+            {
+                "id": c.cid,
+                "layer": f"L{c.layer}",
+                "name": c.name,
+                "phase": c.phase,
+                "per_request": bool(c.checks),
+                "enforced_by": c.enforced_by or "per-request checks in the guardrail pipeline",
+            }
+            for c in PRD_CONTROLS
+        ]
+        return {
+            "controls": controls,
+            "startup": app.state.startup_checks.as_dict(),
+            "account_assignment": "configured" if assignments is not None else "not configured (all accounts visible)",
+            "rate_limit_per_min": rate_limit_per_min,
+            "image_screening_enabled": image_enabled,
+        }
 
     return app
