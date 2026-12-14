@@ -66,11 +66,11 @@ def text(at):
     return " ".join(e.value for e in at.text)
 
 
-def test_review_screen_renders_three_tabs_from_api_data(app):
+def test_review_screen_renders_tabs_from_api_data(app):
     assert not app.exception
     assert app.title[0].value == "AML/KYC Investigation Assistant"
     assert [t.label for t in app.tabs] == [
-        "Findings", "Sanctions screening", "SAR drafts", "Customer onboarding (KYC)",
+        "Findings", "Sanctions screening", "SAR drafts", "Customer onboarding (KYC)", "Guardrails",
     ]
     assert any(b.label == "Investigate and draft SAR" for b in app.button)
     assert "ACC-9042" in app.selectbox[0].options
@@ -179,3 +179,88 @@ def test_kyc_tab_has_no_government_id_number_field(app):
     labels = " ".join(t.label.lower() for t in app.text_input)
     for forbidden in ("aadhaar", "pan", "passport number", "ssn", "licence number"):
         assert forbidden not in labels
+
+
+def test_analyst_mode_hides_approve_and_reject_and_shows_the_pill(app):
+    draft_9042(app)
+    assert not app.exception
+    labels = {b.label for b in app.button}
+    assert "Approve" not in labels and "Reject" not in labels
+    assert any("Analyst mode" in m.value for m in app.sidebar.markdown)
+    assert any("Waiting for a Compliance Officer" in c.value for c in app.caption)
+
+
+def test_case_stepper_marks_the_drafted_step_done_and_review_current(app):
+    draft_9042(app)
+    stepper = next(m.value for m in app.markdown if 'class="stepper"' in m.value)
+    assert "\u2713 Drafted" in stepper and "step-current" in stepper
+
+
+def test_erase_is_disabled_until_the_box_is_ticked(app):
+    draft_9042(app)
+    app.sidebar.text_input[1].set_value(OFFICER)
+    app.run()
+    erase = next(b for b in app.button if b.label == "Erase case data")
+    assert erase.disabled
+    next(c for c in app.checkbox if c.label == "I understand this cannot be undone").check()
+    app.run()
+    erase = next(b for b in app.button if b.label == "Erase case data")
+    assert not erase.disabled
+    erase.click()
+    app.run()
+    assert not app.exception
+    assert any("No cases yet" in i.value for i in app.info)
+
+
+@pytest.mark.xfail(strict=False, reason="needs workstream A")
+def test_officer_edit_with_a_test_pan_is_refused_and_never_rendered(app):
+    # TEMPORARY xfail: needs workstream A's review-text guard (P18). Remove the mark after the merge.
+    draft_9042(app)
+    app.sidebar.text_input[1].set_value(OFFICER)
+    app.run()
+    next(t for t in app.toggle if t.label.startswith("Edit narrative")).set_value(True)
+    app.run()
+    pan = " ".join(["4111"] + ["1111"] * 3)  # Luhn-valid test value, assembled at runtime
+    app.text_area[0].set_value(app.text_area[0].value + f" Card {pan}.")
+    app.run()
+    click(app, "Save edit")
+    assert any("400" in e.value and "P18" in e.value for e in app.error)
+    everything = " ".join(
+        [text(app)] + [m.value for m in app.markdown] + [c.value for c in app.caption] + [e.value for e in app.error]
+    )
+    assert "4111" not in everything
+
+
+@pytest.mark.xfail(strict=False, reason="needs workstream B")
+def test_guardrails_tab_lists_p01_to_p24_and_the_controls_metric(app):
+    # TEMPORARY xfail: needs workstream B's GET /guardrails. Remove the mark after the merge.
+    assert not app.exception
+    metrics = {m.label: m.value for m in app.metric}
+    assert metrics["Controls"] == "24"
+    table = next(d.value for d in app.dataframe if "Also enforced by" in d.value.columns)
+    assert list(table["ID"]) == [f"P{n:02d}" for n in range(1, 25)]
+
+
+def test_guardrails_tab_shows_a_message_when_the_api_errors():
+    def handler(request):
+        if request.url.path == "/auth/mock-token":
+            return httpx.Response(200, json={"access_token": "t", "expires_in": 600})
+        if request.url.path == "/guardrails":
+            return httpx.Response(500, json={"detail": "boom"})
+        return httpx.Response(200, json=[])
+
+    at = AppTest.from_file(str(UI), default_timeout=60)
+    at.session_state["api_client"] = ApiClient(
+        http=httpx.Client(base_url="http://api.invalid", transport=httpx.MockTransport(handler))
+    )
+    at.run()
+    assert not at.exception
+    assert any("Guardrail status unavailable" in w.value for w in at.warning)
+
+
+def test_account_filter_narrows_the_findings_table(app):
+    before = set(app.dataframe[0].value["Account"])
+    assert len(before) > 1
+    app.multiselect[0].select("ACC-9042")
+    app.run()
+    assert set(app.dataframe[0].value["Account"]) == {"ACC-9042"}

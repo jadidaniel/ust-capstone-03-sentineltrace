@@ -61,6 +61,10 @@ class ApiClient:
     def transactions(self, user: str, role: str = "analyst") -> list[dict]:
         return self._call("GET", "/transactions", user, role)
 
+    def guardrails(self, user: str, role: str = "analyst") -> dict:
+        """Guardrail status: the P01-P24 control table, startup checks and runtime settings."""
+        return self._call("GET", "/guardrails", user, role)
+
     # cases
     def create_case(self, account_id: str, analyst_id: str) -> dict:
         return self._call("POST", "/cases", analyst_id, "analyst", json={"account_id": account_id})
