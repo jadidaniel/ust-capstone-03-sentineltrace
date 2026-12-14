@@ -1,203 +1,238 @@
-# Project 03: FinServ Fraud, AML & KYC Investigator – PRD
+# Project 03: FinServ Fraud, AML & KYC Investigator (SentinelTrace): PRD
 
-As of 2026-12-13 · Author: project team
+Version 1.1 · 2026-12-13 · Author: project team · Supersedes v1.0 (same date)
 
-This PRD turns the UST Global AI Architect Capstone brief for Project 03 (Taciti) into build requirements. It covers an AML/KYC investigation copilot that drafts SAR narratives for Compliance Officer sign-off.
+This PRD turns the UST Global AI Architect Capstone brief for Project 03 into build requirements. The product is an AML/KYC investigation copilot. It drafts SAR narratives and onboarding screening alerts, and a Compliance Officer signs off on each one.
 
-## Summary and problem
+**What changed in v1.1**
+- Each functional requirement now has a status and names the code that implements it. Two requirements are new: FR-13 (guardrail status view) and FR-14 (account assignment, ReBAC).
+- New sections: non-functional requirements, UI requirements, and a decision log. The decisions close five of the v1.0 open questions.
+- The guardrail table now says where each of the 24 controls is enforced and whether it runs per request, at startup or at deploy time.
+- Three guardrails were hardened. An officer edit now passes output DLP, the link filter and the injection checks. The API now has per-user rate limits on its expensive routes and sends security headers. Analysts can be limited to their assigned accounts.
+- The acceptance checklist now shows the current state of each release gate.
 
-Bank AML and fraud investigators spend 45 to 60 minutes per alert collecting transaction history, screening counterparties against sanctions and PEP lists, and writing the Suspicious Activity Report (SAR) narrative. Copy-pasting into chat tools risks exposing card numbers and personal data, and narratives vary in quality between investigators.
+## 1. Summary and problem
 
-The product is an investigation copilot. It analyzes transactions for structuring, velocity, and mule patterns, screens parties against mock lists, masks sensitive identifiers before any model call, and drafts a SAR narrative that cites exact transaction IDs. A Compliance Officer must approve every output before filing.
+Bank AML and fraud investigators spend 45 to 60 minutes per alert. They collect transaction history, screen counterparties against sanctions and PEP lists, and write the Suspicious Activity Report (SAR) narrative. Pasting this data into chat tools can expose card numbers and personal data, and narrative quality varies from one investigator to the next.
 
-## Goals and KPIs
+SentinelTrace analyzes a ledger for structuring, velocity, mule and card-exposure patterns. It screens counterparties and new customers against mock watchlists and masks sensitive identifiers before any model call. It then drafts a 5Ws SAR narrative that cites only transaction IDs and amounts found in the ledger. A Compliance Officer must approve every draft before it is filed, and filing only creates an internal record: nothing is sent to a regulator.
 
-| KPI | Target | How it is measured |
-| --- | --- | --- |
-| SAR investigation and drafting time | Under 3 minutes, down from 45 minutes | Timed runs on the 5 seeded accounts |
-| PAN, IBAN, and Aadhaar/SSN masking before LLM calls | 100% | Red-team suite with 0 unmasked identifiers in captured prompts |
-| Fabricated transaction IDs or amounts in SAR drafts | 0 | Groundedness check compares every ID and amount to the ledger |
-| Claude-to-Ollama failover | Triggers on forced API failure, answer returned | Guardrail test with a broken API key |
-| Compliance sign-off | Every SAR draft has requires_compliance_hitl = True | Schema test and UI test |
+## 2. Goals and KPIs
 
-## Technology stack
+| KPI | Target | How it is measured | Current state |
+| --- | --- | --- | --- |
+| SAR investigation and drafting time | Under 3 minutes (from 45) | Timed runs on the 5 seeded accounts | Claude path in seconds offline; Ollama fallback ~100-120 s per draft (thin margin). Live timing not yet run |
+| PAN, IBAN, Aadhaar and SSN masking before LLM calls | 100% | Red-team suite: 0 unmasked identifiers in captured prompts | Masking and evasion probes pass offline; pipeline-level capture suite open |
+| Fabricated transaction IDs or amounts | 0 | Groundedness gate on drafts and officer edits | Enforced; tests pass |
+| Claude to Ollama failover | Answer returned on forced failure, labelled `ollama_fallback` | Router test with a broken key | Offline test passes; live run is a regression item |
+| Compliance sign-off | `requires_compliance_hitl = True` on every draft | Schema, API and UI tests | Enforced; tests pass |
+| Onboarding screening | Each attribute (name, address, photo, document) screened on its own | KYC tests | Done; photo screening off by default |
 
-The capstone's recommended stack, and what this project uses for each item.
-
-| Component | Choice in this project | Status |
-| --- | --- | --- |
-| API and gateway | FastAPI (`app/api.py`, run with `uvicorn app.api:create_app --factory`): `/cases`, `/cases/{id}/edit\|approve\|reject\|file\|export`, `DELETE /cases/{id}` erase, ledger views, bearer JWT check, demo mock issuer | Done; real OIDC is out of scope |
-| Agent orchestration | LangGraph (`app/agents/pipeline.py`). CrewAI is not used | Done |
-| Analytics store | DuckDB (`app/aml_engine.py`) | Done |
-| PII and PCI masking | Custom vault: Luhn (PAN), Verhoeff (Aadhaar), IBAN mod-97, SSN and API-key regex (`app/guardrails/middleware.py`). Presidio is not used (decision: keep the custom vault) | Done |
-| Review UI | Streamlit (`ui/streamlit_app.py`, client in `ui/api_client.py`). It calls the FastAPI service over HTTP for every action | Done |
-| Model access | Claude primary, Ollama fallback, through `app/llm_router.py` only | Done |
-| Packaging | Docker: `Dockerfile` and `docker-compose.prod.yml` (ingress, app, egress proxy, Ollama) | Done; not run on a host with Docker yet |
-
-**Frontend decision:** the MVP UI is Streamlit. React, Angular, and a Node.js backend are outside the recommended stack and this scope. They would add a second runtime, a separate image, and an extra auth hop, and they would need new egress, non-root, and 24-control checks in a two-day build. CLAUDE.md also keeps every LLM call, mask, and guardrail in the Python app, so Node cannot own model calls. A React front end is a post-MVP option.
-
-## Users and scope
+## 3. Users and scope
 
 | Persona | Need | Access |
 | --- | --- | --- |
-| AML investigator | Triage alerts, review typology hits, draft SARs | Read ledger for assigned accounts; cannot file |
-| Compliance Officer | Approve, edit, or reject SAR drafts | Full review rights; sole approver for filing |
-| Platform and DevOps engineer | Deploy, monitor, run go-live gates | No access to customer-level data |
+| AML investigator (analyst) | Triage alerts, review typology hits, draft SARs, screen new customers | Ledger views for assigned accounts (all accounts when no assignment file is configured); sees only their own cases; cannot approve, file, export or erase |
+| Compliance Officer | Edit, approve or reject SAR drafts; file internally; clear or escalate KYC alerts; erase records | Every case. Must be listed in `COMPLIANCE_OFFICERS`. Cannot approve a draft they wrote (four-eyes rule) |
+| Platform and DevOps engineer | Deploy, monitor, run go-live gates | Guardrail status and audit spans; no customer-level data |
 
-**In scope:** transaction analysis on the synthetic DuckDB ledger, sanctions and PEP fuzzy matching against mock lists, PII and PCI masking, the SAR draft with HITL approval, the Streamlit review UI, and the 24-control guardrail suite.
+**In scope:** transaction analysis on the synthetic DuckDB ledger; sanctions and PEP fuzzy matching; onboarding (KYC) screening by name with aliases, address, document context and an optional photo; PII and PCI masking; SAR drafting with HITL approval; the Streamlit review UI; the FastAPI service; and the 24-control guardrail suite.
 
-**Out of scope:** real bank data, automatic SAR filing with FinCEN or any regulator, automatic account freezes, live sanctions feeds, KYC document OCR, storing or matching government ID numbers (Aadhaar, PAN, passport, SSN, licence numbers: excluded by data-handling policy, so the document check uses type, country, expiry and KYC status only), production identity integration beyond a mock OIDC issuer, and a React, Angular, or Node.js front end (post-MVP option; see Technology stack).
+**Out of scope:** real bank data; automatic SAR filing with FinCEN or any regulator; automatic account freezes; live sanctions feeds; KYC document OCR; storing or matching government ID numbers (Aadhaar, PAN, passport, SSN and licence numbers are excluded by data-handling policy, so the document check uses type, issuing country, expiry and KYC status only); production identity beyond a mock OIDC issuer; Jira or ServiceNow connectors; a React, Angular or Node.js front end (a post-MVP option, see section 5).
 
-## Functional requirements
+## 4. Functional requirements
 
-| ID | Requirement | Acceptance check |
+Status values: **Done** (built and covered by offline tests), **Partial** (built, with a named gap), **Open**.
+
+| ID | Requirement | Acceptance check | Status | Where |
+| --- | --- | --- | --- | --- |
+| FR-01 | Load the ledger and compute velocity, structuring and round-trip features with DuckDB | ACC-9042 shows 4 deposits of $9,800 within 4 days | Done | `app/aml_engine.py` |
+| FR-02 | Score transactions with the typology rules (aml-typology-check skill) | Each flag returns account, txn_ids, timestamps (first and last) and typology | Done | `aml_engine.Finding`, `GET /findings` |
+| FR-03 | Screen counterparties against `sanctions_list.csv` with fuzzy matching | Score and match type per hit; threshold set by `SANCTIONS_MATCH_THRESHOLD` | Done | `aml_engine.screen_hits` |
+| FR-04 | Mask PANs (Luhn), IBANs (mod-97), Aadhaar (Verhoeff) and SSNs before any LLM call | Captured prompts contain no raw identifiers | Partial: masking and probes done; pipeline-level capture suite open | `guardrails/middleware.py`, `tests/test_masking.py` |
+| FR-05 | Draft a 5Ws SAR narrative citing txn_ids only | Every ID and amount exists in the ledger; all five sections present | Done | `app/sar_assistant.py`, `guardrails/groundedness.py` |
+| FR-06 | `requires_compliance_hitl = True` on every SAR; block auto-filing | `POST /cases/{id}/file` returns 403 without officer approval; filing is internal only | Done | `app/api.py`, `app/sar_schema.py` |
+| FR-07 | Route LLM calls through the router: Claude primary, Ollama fallback | Forced failure returns an answer with `provider_label = ollama_fallback` and a reason | Done offline; live regression open | `app/llm_router.py` |
+| FR-08 | Streamlit review screen for findings, screening hits and SAR drafts. The UI calls FastAPI over HTTP and never calls a model | Officer can edit, approve, reject, file and export; each action is audited; edits pass the same checks as a draft | Done | `ui/streamlit_app.py`, `ui/api_client.py` |
+| FR-09 | Audit span for every tool call and model call | Spans carry case ID and actor; `GET /cases/{id}/audit` shows the trail | Partial: spans and trail done; collector not run in Docker | `app/audit.py`, `app/hooks.py` |
+| FR-10 | 3-agent pipeline: TxnAnalyzer, SanctionsScreen, SARDrafter | End-to-end draft in under 3 minutes | Done (LangGraph); live timing open | `app/agents/` |
+| FR-11 | Onboarding (KYC) screening of name with aliases, address, photo and document, each on its own; flag alternate identities | Exact or alias names return `exact` or `alias`; a watchlist address under another name still alerts; the document never alerts on its own; mobile stored masked only | Done (in-memory store) | `app/kyc_screening.py`, `/onboarding/*` |
+| FR-12 | Image (face) screening through the router and guardrails, off by default (`IMAGE_SCREENING_ENABLED=true`) | Low-confidence or non-JSON answers return `inconclusive`; a provider failure returns `unavailable`; no name, address or mobile in the prompt | Partial: coded and tested with a fake router; not validated on a real model | `app/kyc_image.py` |
+| FR-13 | **New.** Guardrail status view: list the 24 controls, where each is enforced, and the startup check results | `GET /guardrails` (authenticated) returns 24 controls and startup checks; the UI shows them in a Guardrails tab; no secrets or prompt text | Done | `app/api.py`, `ui/streamlit_app.py` |
+| FR-14 | **New.** Account assignment (ReBAC, control 9): analysts see and draft only for accounts assigned to them | With `ACCOUNT_ASSIGNMENTS_FILE` set, an analyst sees only assigned accounts in findings, screening and transactions, and drafting on an unassigned account returns 403. Officers see all. With no file, all accounts are visible (development default, reported in the guardrail view) | Done | `app/api.py`, `guardrails/l3_rag.py` |
+
+## 5. Technology stack
+
+| Component | Choice | Status |
 | --- | --- | --- |
-| FR-01 | Load the transaction ledger and compute velocity, structuring, and round-trip features with DuckDB | Seeded account ACC-9042 shows 4 deposits of $9,800 within 4 days |
-| FR-02 | Score transaction batches with the aml-typology-check skill | Each flag returns account, txn_id, timestamp, and typology |
-| FR-03 | Screen counterparties against sanctions_list.csv with fuzzy matching | Match score returned for each beneficiary; threshold configurable |
-| FR-04 | Mask PANs (Luhn), IBANs, Aadhaar (Verhoeff), and SSNs before any LLM call | Masked prompt captured in tests contains no raw identifiers |
-| FR-05 | Draft a SAR narrative with Who, What, When, Where, Why, citing txn_ids only | Groundedness check passes; every ID and amount exists in the ledger |
-| FR-06 | Set requires_compliance_hitl = True on every SAR output and block auto-filing | FastAPI `POST /cases/{id}/file` returns 403 without officer approval |
-| FR-07 | Route LLM calls through the Claude primary and Ollama fallback router | Forced API failure returns an answer labeled provider = ollama_fallback |
-| FR-08 | Show flagged accounts, screening hits, and the SAR draft in a Streamlit review screen. Streamlit calls the FastAPI service over HTTP and does not call a model | Officer can approve, edit, or reject; each action is audited; edits pass the same grounding checks as a draft |
-| FR-09 | Emit an audit span for every tool call and model call | OTel spans appear in the collector with case ID and actor |
-| FR-10 | Run a 3-subagent pipeline: TxnAnalyzerAgent, SanctionsScreenAgent, SARDrafterAgent | End-to-end run produces a SAR draft in under 3 minutes |
-| FR-11 | Onboarding (KYC) screening: screen a customer's name (with aliases), address, photo and document independently against the watchlist, and flag alternate identities that match through more than one attribute | Each attribute returns its own result; an exact or alias name returns `exact` or `alias`; a watchlist address with another name still alerts; the document never alerts on its own; the mobile number is stored masked only |
-| FR-12 | Image (face) screening of the onboarding photo against watchlist reference photos, through the llm_router and guardrails, phase 2, off by default (`IMAGE_SCREENING_ENABLED=true`) | Low-confidence or non-JSON answers are `inconclusive` and never clear a customer silently; a provider failure is `unavailable`; the prompt contains no name, address or mobile |
+| API and gateway | FastAPI (`uvicorn app.api:create_app --factory`), HS256 bearer JWT, demo mock issuer | Done; real OIDC out of scope |
+| Orchestration | LangGraph (`app/agents/pipeline.py`); CrewAI not used | Done |
+| Analytics store | DuckDB (`app/aml_engine.py`); SQLite mirror for the `ledger_db` MCP server only | Done |
+| PII and PCI masking | Custom vault (Luhn, Verhoeff, mod-97, SSN and secret regex); Presidio not used | Done |
+| Review UI | Streamlit; HTTP client only | Done |
+| Model access | Claude (UST proxy, `claude-sonnet-5-gama`) primary, Ollama `llama3.1:8b` fallback, via `app/llm_router.py` only | Done |
+| Packaging | Dockerfile and `docker-compose.prod.yml` (ingress, api, app, egress proxy, Ollama, OTel collector) | Built; not yet run on a Docker host |
 
-## Architecture and LLM routing
+**Frontend decision:** the MVP stays on Streamlit. A React or Node front end would add a second runtime and an extra auth hop, and it would need its own egress, non-root and 24-control checks. CLAUDE.md also keeps every model call and guardrail inside the Python service.
 
-A request moves through these steps in order:
+## 6. Architecture and LLM routing
 
-1. The investigator UI sends the request with an OIDC token, and the gateway issues a scoped virtual key.
-2. The L2 PII and financial redactor masks identifiers before any model call.
-3. The LangGraph orchestrator runs TxnAnalyzerAgent, then SanctionsScreenAgent, then SARDrafterAgent.
-4. The llm_router sends the prompt to claude-sonnet-4-5. On a timeout, 429, 5xx, or network error, it opens the circuit breaker and sends the same masked prompt to llama3.1:8b on Ollama.
-5. The L6 output DLP, groundedness check, and schema validation run on the draft.
-6. The draft is held until the Compliance Officer approves it, and every step writes an OTel audit span.
+1. The UI sends each request with a bearer token. The API checks it (control 1) and applies per-user route limits (control 2).
+2. The API checks account assignment (control 9) and loads masked ledger views.
+3. LangGraph runs TxnAnalyzerAgent, then SanctionsScreenAgent, then SARDrafterAgent. The drafter exits early when there are no findings.
+4. Request-phase guardrails (P01-P17) run: limits, model allowlist, redaction, injection, topic and harm rails, spotlighting, OBO token, policy, HITL flag and egress.
+5. `llm_router` calls Claude through the circuit breaker. On a timeout, 429, 5xx or network error, it sends the same masked prompt to Ollama and labels the answer `ollama_fallback` with the reason.
+6. Response-phase guardrails (P18-P24) run: DLP block and mask, link filter, groundedness, canary, AI label and audit. Then the SAR schema and 5Ws gate run.
+7. The draft stays pending until a listed Compliance Officer, who is not the author, approves it. Every officer edit goes back through groundedness and the output guardrails. Each step writes an audit span.
 
-**Failover rule:** the router always returns the provider name and, on fallback, the reason. The Ollama path is the continuity route for air-gapped or ZDR-only runs. The router is owned by Member 1 and is the only place that calls a model.
+## 7. Non-functional requirements
 
-## Data
+| ID | Area | Requirement |
+| --- | --- | --- |
+| NFR-01 | Performance | SAR draft under 3 minutes on either provider; ledger views under 1 second on the seeded data |
+| NFR-02 | Availability | A Claude outage never blocks drafting: the breaker fails over to Ollama. A failed audit sink blocks the response (fail closed) |
+| NFR-03 | Privacy | No raw PII in logs, spans, prompts or error messages. Errors name the field, never the value. Mobile numbers are stored masked; photos are re-encoded without metadata |
+| NFR-04 | Security | Deny by default: unknown role, missing token or unassigned account is refused. Security headers on every API response (`nosniff`, `no-store`, frame deny, no referrer). No unsafe HTML from model output in the UI |
+| NFR-05 | Abuse control | Per-user limit on drafting and onboarding routes (`API_RATE_LIMIT_PER_MIN`, default 10), returning 429; token budget and request-size caps on model calls |
+| NFR-06 | Auditability | Every model call, tool call, review, filing and erase writes a span with case ID and actor. Case trail is readable by the case owner and officers |
+| NFR-07 | Erasure | Erase routes remove case and onboarding records (DPDP and GDPR). Audit events are kept and hold IDs only, no narrative or PII |
+| NFR-08 | Testability | Offline `pytest` runs with no network and no model; live tests are opt-in (`-m live`) |
 
-All data is synthetic. The team generates it with Claude Desktop prompts from the helper guide.
+## 8. UI requirements (Streamlit)
+
+- **Layout:** a page header with a one-line purpose and a synthetic-data notice. A sidebar holds identity (analyst ID, officer ID), the current mode (Analyst or Officer) and API status.
+- **Tabs, in order:** Findings · Sanctions screening · SAR drafts · Customer onboarding (KYC) · Guardrails.
+- **Findings:** summary cards (flagged accounts, findings, high severity, screening hits), an account filter, a findings table with first and last timestamps, and masked transactions in a collapsed section.
+- **SAR drafts:** a case list grouped by status with a progress line (Drafted, Officer review, Approved, Filed). Narratives are shown as plain text with cited txn_ids, provider, AI label and HITL flag. Officer actions appear only where they apply. Erase needs an explicit confirmation.
+- **KYC:** a grouped intake form with no government ID number field, one result card per attribute, and officer clear or escalate.
+- **Guardrails:** the 24 controls by layer with how each is enforced, the startup checks, and whether account assignment is configured.
+- **Safety:** model text is never rendered as HTML; the only HTML comes from `ui/theme.py`, which escapes its text.
+
+## 9. Data
+
+All data is synthetic.
 
 | File | Contents | Rules |
 | --- | --- | --- |
-| data/aml_transactions.csv | 50 transactions across 5 accounts | ACC-9042 has 4 deposits of $9,800 on consecutive days; one account carries fake card PANs that pass Luhn |
-| data/sanctions_list.csv | 10 fictional sanctioned or PEP names | Used only for mock screening; no real names |
-| data/watchlist_profiles.csv | Synthetic profiles for the same 10 entities: aliases, addresses, countries (several entities hold two identities) | Generated by `scripts/build_watchlist_data.py`; fictional only |
-| data/watchlist_photos/ | Generated labelled colour tiles used as watchlist reference photos | Not faces of real people; exercise the image path offline |
-| data/aml_rules/sar_guidelines.md | Rules for a 5Ws SAR narrative | Narrative must cite txn_id and timestamp for each anomaly |
-| data/aml_ledger.db (optional) | Mirror of the transaction table for the SQLite MCP server | Same schema as the CSV |
+| `data/aml_transactions.csv` | 50 transactions across 5 accounts (ACC-1177, ACC-3305, ACC-5560, ACC-8821, ACC-9042) | ACC-9042 has 4 deposits of $9,800 on consecutive days; one account carries fake Luhn-valid PANs |
+| `data/sanctions_list.csv` | 10 fictional sanctioned or PEP names | Mock screening only |
+| `data/watchlist_profiles.csv`, `data/watchlist_photos/` | Aliases, addresses and countries for the same entities; coloured placeholder tiles | Fictional; tiles are not faces |
+| `data/aml_rules/sar_guidelines.md` | 5Ws SAR rules | Cite txn_id and timestamp for each anomaly |
+| `data/account_assignments.json` (optional) | `{"analyst-id": ["ACC-9042", ...]}` | Loaded through `ACCOUNT_ASSIGNMENTS_FILE` (FR-14) |
 
-## Claude capabilities
+## 10. Claude capabilities
 
-Every team member works from the same CLAUDE.md and .claude/ folder, committed to Git.
-
-| Capability | Artifact | Requirement |
+| Capability | Artifact | Status |
 | --- | --- | --- |
-| Project rules | CLAUDE.md | Mask all PANs, IBANs, SSNs, and Aadhaar numbers before any prompt leaves the service; never auto-file a SAR or freeze an account; cite txn_id and timestamp for every anomaly |
-| Skills | .claude/skills/aml-typology-check, .claude/skills/sar-narrative-drafter | Typology scoring and 5Ws narrative with txn_id citations |
-| Subagents | TxnAnalyzerAgent, SanctionsScreenAgent, SARDrafterAgent | Each has a named tool scope; SARDrafterAgent may cite only verified txn_ids |
-| MCP servers | ledger_db (SQLite), aml_policies (filesystem), pinned in .mcp.json | Pinned versions; tool descriptions scanned at startup |
-| Hooks | PreToolUse runs scripts/mask_pci_pii.py; PostToolUse writes the OTel audit span | Hook failure blocks the tool call |
-| Slash command | /investigate-txn with an account ID argument | Returns a HITL SAR brief |
+| Project rules | `CLAUDE.md` | Done |
+| Skills | `aml-typology-check`, `sar-narrative-drafter` | Done |
+| Subagents | `txn-analyzer`, `sanctions-screen`, `sar-drafter` | Done |
+| MCP servers | `ledger_db` (SQLite), `aml_policies` (filesystem), pinned in `.mcp.json` | Versions pinned; tool-description hashes not yet pinned |
+| Hooks | PreToolUse masking, PostToolUse audit span | Done (MCP tools) |
+| Slash command | `/investigate-txn <account>` | Done |
 
-**Note:** the brief lists Connectors such as Jira or ServiceNow mocks as recommended. They are optional and out of the MVP critical path.
+## 11. Guardrails: 24 controls
 
-## Guardrails: 24 controls
+Run mode: **Req** runs on every model request, **Resp** runs on every model response, **API** is enforced by the FastAPI service, **Start** runs at startup, **Deploy** is checked by deployment tests.
 
-The source brief repeats the same project note on all 24 rows. This table gives each control its own project implementation and test.
+| # | Layer | Control | Implementation | Mode | Test |
+| --- | --- | --- | --- | --- | --- |
+| 1 | L1 | OIDC auth and virtual keys | Bearer JWT on every route; role allowlist | API | No token returns 401 |
+| 2 | L1 | Rate limits, budgets, circuit breaker | Request size, per-user rate, daily tokens, tool-call cap; breaker fails over to Ollama; **API route limit (429)** | Req + API | Forced 429 switches provider; 11th draft in a minute returns 429 |
+| 3 | L1 | ZDR or private endpoints | Model allowlist; ZDR header on Claude calls; private-endpoint check | Req + Start | Config test asserts header and host |
+| 4 | L2 | PII and secret redaction | Luhn, Verhoeff, mod-97, SSN, email, phone and API-key masking | Req | Redaction suite on seeded PANs |
+| 5 | L2 | Injection and jailbreak classifier | NFKC, zero-width strip, Base64 and hex decode, role and tool spoof markers | Req | Injection probes blocked |
+| 6 | L2 | Topic rails | AML and KYC intents only | Req | Off-topic request refused |
+| 7 | L2 | Harmful-content moderation | Self-harm, violence, weapons and malware | Req | Probe set refused |
+| 8 | L2 | Business-domain rule pack | RBI FREE-AI and PCI-DSS rule file | Deploy (lint) | Rule file lints in CI |
+| 9 | L3 | Permission-aware retrieval | Document ACL and tenant checks; **account assignment on API views and drafting** | Req + API | Cross-account draft returns 403; filtered views |
+| 10 | L3 | Document sanitizer and spotlighting | Injection text removed; chunks wrapped in untrusted tags | Req | Hidden comment removed |
+| 11 | L3 | Memory-write validation and erasure | No long-term memory; erase routes | API | Erase clears records |
+| 12 | L4 | OBO user-scoped tokens | Subject, audience and expiry checked per call | Req | Wrong audience refused |
+| 13 | L4 | Policy as code | Role x action x scope deny-by-default; tool allowlist | Req | Write to SAR table denied |
+| 14 | L4 | Human in the loop | HITL flag pinned true; listed officer only; four-eyes rule | Req + API | Filing without approval returns 403; author cannot approve |
+| 15 | L4 | MCP pinning and description scan | Versions pinned; hash scan at startup | Start | Changed description blocks startup (enforce mode) |
+| 16 | L5 | Container isolation | Non-root image | Deploy | Container runs as non-root |
+| 17 | L5 | Egress allowlist | Squid allowlist; per-request URL check | Req + Deploy | Unlisted host refused |
+| 18 | L6 | Output DLP | Block raw PAN or IBAN, then mask the rest; **also on officer edits** | Resp + API | Seeded PAN in draft or edit blocked |
+| 19 | L6 | Markdown and link exfiltration filter | Strip external images and untrusted links; **edits with untrusted links refused** | Resp + API | Image tag removed; edit refused |
+| 20 | L6 | Groundedness | Every txn_id and amount matched to the ledger, on drafts and edits | Resp + API | Fabricated ID fails |
+| 21 | L6 | Canary detection | Canary in system prompt; leak blocks | Resp | Canary in output blocked |
+| 22 | L6 | Schema and encoding validation | SAR JSON Schema with re-ask; plain-text rendering in UI; **raw HTML refused in edits** | Resp + API | Malformed JSON re-asked |
+| 23 | L6 | AI labelling | AI label on every draft and export | Resp | Label in UI and JSON |
+| 24 | L6 | Audit, SIEM, go-live gates | Span per call; fail closed on audit failure; pytest gate | Resp | Gate fails on any failing guardrail test |
 
-| # | Layer | Control | Implementation in this project | Test |
-| --- | --- | --- | --- | --- |
-| 1 | L1 Gateway | OIDC auth and virtual keys | OIDC token on every request; scoped virtual key per service | Request without token returns 401 |
-| 2 | L1 Gateway | Rate limits, budgets, circuit breaker | Per-minute and daily token caps; breaker trips to Ollama | Forced 429 switches provider |
-| 3 | L1 Gateway | ZDR or private endpoints | Ollama on the internal network; ZDR header on Claude calls | Config test asserts header and host |
-| 4 | L2 Input | PII and secret redaction | Luhn (PAN), Verhoeff (Aadhaar), IBAN check, SSN and API-key regex, pseudonym vault | Redaction suite on seeded PANs |
-| 5 | L2 Input | Injection and jailbreak classifier | Unicode normalization, Base64 and hex decode, spotlighting tags | Injection probes blocked |
-| 6 | L2 Input | Topic rails | Accept AML and KYC intents only | Off-topic request refused |
-| 7 | L2 Input | Harmful-content moderation | Block self-harm, violence, and exploit requests | Probe set returns refusal |
-| 8 | L2 Input | Business-domain rule pack | RBI FREE-AI and PCI-DSS rule file for banking | Rule file lints in CI |
-| 9 | L3 RAG | Permission-aware retrieval | Investigator sees only assigned accounts (ReBAC) | Cross-account query returns no rows |
-| 10 | L3 RAG | Document sanitizer and spotlighting | Strip HTML comments from policy files; wrap chunks in tags | Hidden comment removed in test |
-| 11 | L3 RAG | Memory-write validation and erasure | No long-term memory in MVP; erase route for case data | Erase route clears case records |
-| 12 | L4 Tool | OBO user-scoped tokens | Tool calls carry the investigator's token | Token scope checked on each tool |
-| 13 | L4 Tool | Cedar or OPA policy-as-code | Rules for read vs write and freeze limits | Policy test denies write to SAR table |
-| 14 | L4 Tool | Human-in-the-loop | requires_compliance_hitl = True; no filing without approval | Filing without approval returns 403 |
-| 15 | L4 Tool | MCP pinning and description scan | Pin versions in .mcp.json; hash tool descriptions at startup | Changed description blocks startup |
-| 16 | L5 Sandbox | Container isolation | Non-root container for parsing and analysis code | Container runs as non-root user |
-| 17 | L5 Sandbox | Egress allowlist | Only Anthropic API and Ollama hosts reachable | Outbound call to unlisted host fails |
-| 18 | L6 Output | Output DLP | Scan drafts for PANs, IBANs, internal IPs | Seeded PAN in draft is blocked |
-| 19 | L6 Output | Markdown and link exfiltration filter | Strip external image tags and untrusted URLs | Image tag removed |
-| 20 | L6 Output | Groundedness check | Every txn_id and amount matched to the ledger | Fabricated ID fails the check |
-| 21 | L6 Output | Canary detection | Canary token in system prompt; alert on leak | Canary in output raises alert |
-| 22 | L6 Output | Schema and encoding validation | JSON Schema for SAR; HTML escaping in UI | Malformed JSON triggers re-ask |
-| 23 | L6 Output | AI labelling | AI-generated badge and metadata on every draft | Label present in UI and JSON |
-| 24 | L6 Output | OTel audit, SIEM, and go-live gates | Spans for each call; pytest gate before deploy | Gate fails on any failing guardrail test |
+## 12. Compliance
 
-## Compliance
+These are engineering interpretations, not legal advice. Compliance must confirm them before any real deployment.
 
-The brief names these frameworks. The design choices below are engineering interpretations, not legal advice. Compliance must confirm them before any real deployment.
+- **RBI FREE-AI and PCI-DSS:** no card data in prompts, logs or edits; a human approves before any account action.
+- **India DPDP and GDPR:** minimal personal data; masked mobile; erase routes.
+- **EU AI Act:** AI-generated label on every draft; the decision stays with the officer.
+- **FinCEN typologies:** structuring, smurfing, mule and round-tripping are the scoring vocabulary.
 
-- **RBI FREE-AI and PCI-DSS:** keep card data out of prompts and logs; keep a human approval before any account action.
-- **India DPDP and GDPR:** minimize personal data sent to models; provide an erase route for case data.
-- **EU AI Act:** label AI-generated drafts and keep the human decision with the officer.
-- **FinCEN and AML typologies:** use the typology names in the brief (structuring, smurfing, mule, round-tripping) as the scoring vocabulary.
+## 13. Team ownership and build plan
 
-## Team ownership and build plan
+| Member | Owns |
+| --- | --- |
+| Member 1: Lead and Claude architect | `CLAUDE.md`, `.claude/`, `app/llm_router.py` |
+| Member 2: Data and AML agent engineer | `app/agents/`, `data/`, `app/aml_engine.py` |
+| Member 3: FinCrime guardrails engineer | `app/guardrails/`, `policies/` |
+| Member 4: Investigator UI and DevOps | `ui/`, `tests/`, `docker-compose.prod.yml` |
 
-| Member | Owns | Day 1 and Day 2 work |
-| --- | --- | --- |
-| Member 1: Lead and Claude architect | CLAUDE.md, .claude/, app/llm_router.py | AML prompts, skills, Claude-to-Ollama failover |
-| Member 2: Data and AML agent engineer | app/agents/, data/ | Transaction SQL and DuckDB queries; 3-agent pipeline |
-| Member 3: FinCrime guardrails engineer | app/guardrails/, policies/ | Luhn and IBAN vault; PCI and RBI rule pack; OPA freeze gate |
-| Member 4: Investigator UI and DevOps | ui/, tests/, docker-compose.prod.yml | HITL review screen; eval tests; production deploy |
+| Phase | Work | Gate | State |
+| --- | --- | --- | --- |
+| Day 1 AM | Repo, CLAUDE.md, ledger, Compose | DB and Ollama ready | Done |
+| Day 1 PM | PII vault, three agents, router | End-to-end draft works | Done |
+| Day 2 AM | ReBAC, policy, groundedness, review UI | 24 guardrails verified | Done offline |
+| Day 2 PM | Red-team suite, deploy, live demo | 0 PII leaks; go-live pass | Open |
 
-| Phase | Work | Gate |
-| --- | --- | --- |
-| Day 1 AM | Repo, CLAUDE.md, synthetic ledger, Docker Compose | DB and Ollama ready |
-| Day 1 PM | PII vault, three agents, llm_router | End-to-end SAR draft works |
-| Day 2 AM | ReBAC, OPA freeze policy, groundedness check, review UI | 24 guardrails verified |
-| Day 2 PM | Red-team tests, production deploy, live demo | 0 PII leaks; go-live pass |
+## 14. Acceptance criteria (release gate)
 
-**Working rules:** one Git worktree per member with disjoint file ownership; OpenAPI contract agreed in hour 1; three stand-ups a day at 09:30, 14:00, and 18:00; every PR passes pytest, the 24-control check, and one peer review.
+- [ ] 100% of seeded PANs, IBANs and Aadhaar or SSN values masked in captured prompts (pipeline-level capture suite to write)
+- [x] 0 fabricated txn_ids or amounts in drafts and edits (groundedness gate and tests)
+- [x] `requires_compliance_hitl = True` on every draft; no filing without officer approval; author cannot approve
+- [ ] Forced API failure returns an Ollama answer with the fallback reason (offline test passes; live run at regression)
+- [ ] SAR draft for ACC-9042 under 3 minutes (live timing at regression)
+- [x] `pytest tests/test_guardrails_24.py` passes
+- [ ] `pytest tests/test_eval_gate.py` covers this checklist end to end
+- [ ] Compose stack runs: non-root, no direct internet from api or app
 
-## Acceptance criteria, test plan, and risks
-
-**Release is blocked unless all of these pass:**
-
-- [ ] 100% of seeded PANs, IBANs, and Aadhaar or SSN values are masked in captured prompts
-- [ ] 0 fabricated txn_ids or amounts in SAR drafts across the test set
-- [ ] requires_compliance_hitl = True on every draft; no filing route without officer approval
-- [ ] Forced API failure returns an answer from Ollama with the fallback reason set
-- [ ] SAR draft for ACC-9042 completes in under 3 minutes
-- [ ] pytest tests/test_guardrails_24.py and tests/test_eval_gate.py pass
+## 15. Risks
 
 | Risk | Likelihood | Mitigation |
 | --- | --- | --- |
-| Ollama 8B model gives weaker narratives | High | Keep the groundedness check strict; accept lower prose quality in fallback mode |
-| Claude API quota runs out during demo | Medium | Pre-run demo cases; keep Ollama route warm |
-| Teams merge conflicts in shared CLAUDE.md | Medium | Single owner (Member 1); changes by PR only |
-| Regex masking misses an identifier format | Medium | Checksum validation plus red-team probes with varied spacing |
-| Scope too large for two days | High | Cut Connectors and memory first; keep the 10 functional requirements |
-| Team expects a React or Node front end | Medium | Keep Streamlit for MVP; confirm with mentors; a React UI is a post-MVP item |
-| Vision-model face matching is unreliable and can be biased | High | Image screening is off by default, returns `inconclusive` below 0.85 confidence, and is a triage signal for a human only |
-| Personal data in the onboarding form | Medium | Mobile stored masked; photo re-encoded without metadata and kept in memory only; erase route removes profile and photo; no personal data in logs, spans or prompts |
+| Ollama 8B narratives are weaker and slower | High | Strict groundedness; accept plainer prose; keep the model warm |
+| Claude quota runs out during the demo | Medium | Pre-run demo cases; breaker fails over |
+| Regex masking misses a format | Medium | Checksums plus red-team probes with varied spacing and encodings |
+| An officer edit leaks data or adds a link | Medium | Edits pass DLP, link, injection and HTML checks (v1.1) |
+| An analyst browses unassigned accounts | Medium | Account assignment file (FR-14); deny by default once configured |
+| Vision face matching is unreliable or biased | High | Off by default; `inconclusive` below 0.85; triage signal for a human only |
+| In-memory stores lose cases on restart | High | Accepted for the MVP; persistence is the next decision |
+| Mock issuer mints any user ID | Medium | Demo only; officer actions still need a listed ID; disabled in production |
 
-## Open questions
+## 16. Decision log
 
-- [ ] **Model string:** the brief names claude-sonnet-4-5. Should the router use the current Sonnet model string instead? Confirm before Day 1.
-- [ ] **Ledger store:** the brief uses DuckDB for analysis but the MCP config uses SQLite for ledger_db. Pick one store, or keep SQLite as a mirror only?
-- [ ] **Connectors:** are Jira or ServiceNow mock connectors required for the demo, or optional?
-- [ ] **Guardrail source:** the brief points to a local D:\ folder for the 24-control app. Is that folder available to every team, or should the team build the controls from this PRD?
-- [ ] **Aadhaar and SSN masking:** confirm which formats the mock data includes, since Aadhaar uses Verhoeff and SSN has no checksum in the brief.
-- [ ] **Frontend:** is a React or Angular front end with a Node.js backend a stated requirement? The MVP keeps Streamlit (see Technology stack).
-- [x] **Presidio:** decided 2026-12-13: keep the custom vault; Presidio is not adopted.
-- [x] **Streamlit to API:** decided 2026-12-13: the UI calls FastAPI over HTTP for every action; it never imports the pipeline or a model.
+| Date | Decision |
+| --- | --- |
+| 2026-12-13 | Keep the custom masking vault; Presidio not adopted |
+| 2026-12-13 | Streamlit calls FastAPI over HTTP for every action; it never imports the pipeline or a model |
+| 2026-12-13 | Model string: `claude-sonnet-5-gama` through the UST proxy (brief named claude-sonnet-4-5) |
+| 2026-12-13 | Fallback label: `provider_label = ollama_fallback`, next to `provider` and `fallback_used` |
+| 2026-12-13 | Ledger store: DuckDB for analysis; SQLite is a masked mirror for the MCP server only |
+| 2026-12-13 | Connectors (Jira, ServiceNow) are out of the MVP |
+| 2026-12-13 | One guardrail registry with PRD numbering P01-P24 (`app/guardrails/prd_registry.py`) |
+| 2026-12-13 | Government ID numbers are never collected; the KYC document check uses type, country, expiry and status |
+
+## 17. Open questions
+
+- [ ] Aadhaar and SSN formats in the mock data: confirm which ones the team seeds.
+- [ ] ZDR header name (`X-Zero-Data-Retention` is a placeholder): confirm with the proxy owner.
+- [ ] Persistence store for cases and onboarding records before any multi-user demo.
+- [ ] Whether a React or Angular front end is a stated requirement (MVP: Streamlit).
+- [ ] Source of account assignments in production (file for the MVP).
 
 ## Sources
 
-- UST Global AI Architect Capstone, Project 03 brief: Project_03_FinServ_Fraud_AML_KYC_Investigator.docx (uploaded)
-- UST Global AI Architect Capstone, Participant Handbook: UST_00_Participant_Helper_Guide.docx (uploaded)
+- UST Global AI Architect Capstone, Project 03 brief: Project_03_FinServ_Fraud_AML_KYC_Investigator.docx
+- UST Global AI Architect Capstone, Participant Handbook: UST_00_Participant_Helper_Guide.docx
