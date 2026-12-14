@@ -37,9 +37,21 @@ def test_structuring_detected_on_seeded_account(report):
     assert finding.severity == "high"
 
 
-def test_no_structuring_on_clean_accounts(report):
+def test_structuring_only_on_seeded_accounts(report):
     flagged = {f.account_id for f in report.findings if f.typology == "structuring"}
-    assert flagged == {"ACC-9042"}
+    assert flagged == {"ACC-9042", "ACC-3305"}
+
+
+def test_unflagged_account_has_no_findings_or_hits(report):
+    # ACC-8821 is the clean control account: the refusal tests rely on it having no findings.
+    assert not [f for f in report.findings if f.account_id == "ACC-8821"]
+    assert not [h for h in report.screening_hits if h.account_id == "ACC-8821"]
+
+
+def test_structuring_on_second_account_is_three_deposits(report):
+    (finding,) = findings_for(report, "ACC-3305", "structuring")
+    assert finding.txn_ids == ("T056", "T057", "T058")
+    assert "$28,200.00" in finding.summary
 
 
 def test_card_exposure_flagged_and_masked(report):
@@ -92,8 +104,22 @@ def test_sanctions_exact_and_near_match(tmp_path):
     assert NEAR_MATCH_RATIO <= 1.0
 
 
-def test_shipped_data_has_no_sanctions_hits(report):
-    assert not [f for f in report.findings if f.typology.startswith("sanctions")]
+def test_shipped_data_has_exact_and_near_sanctions_hits(report):
+    exact = {(h.account_id, h.txn_id) for h in report.screening_hits if h.match_type == "exact"}
+    near = {(h.account_id, h.txn_id) for h in report.screening_hits if h.match_type == "near"}
+    assert exact == {("ACC-1177", "T051"), ("ACC-3305", "T054"), ("ACC-5560", "T060")}
+    assert near == {
+        ("ACC-1177", "T052"), ("ACC-1177", "T053"), ("ACC-3305", "T055"),
+        ("ACC-5560", "T061"), ("ACC-5560", "T066"),
+    }
+    # The control name (score about 0.70) sits below the 0.9 threshold and must not hit.
+    assert not [h for h in report.screening_hits if h.counterparty.startswith("Orlov Fenwick Associates")]
+
+
+def test_shipped_data_has_sanctions_findings_by_severity(report):
+    sanctions = [f for f in report.findings if f.typology.startswith("sanctions")]
+    assert {f.typology for f in sanctions} == {"sanctions_match", "sanctions_near_match"}
+    assert all(f.severity == ("high" if f.typology == "sanctions_match" else "medium") for f in sanctions)
 
 
 def test_every_finding_carries_ledger_timestamps():

@@ -210,8 +210,10 @@ def test_screening_agent_filters_to_the_requested_account(screening_files):
     assert not SanctionsScreenAgent(txns, san).run("ACC-ZZZ", case_id="c", actor="a").hits
 
 
-def test_shipped_data_still_has_no_screening_hits():
-    assert analyze().screening_hits == []
+def test_shipped_data_has_screening_hits_for_the_review_screen():
+    hits = analyze().screening_hits
+    assert len(hits) == 8
+    assert {h.match_type for h in hits} == {"exact", "near"}
 
 
 # ------------------------------------------------------------------ schema (FR-06, #22, #23)

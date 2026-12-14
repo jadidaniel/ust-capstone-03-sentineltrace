@@ -117,8 +117,20 @@ def render_findings(findings: list[dict], screening: list[dict], transactions: l
     m4.metric("Sanctions / PEP hits", len(screening))
     shown = findings
     if findings:
-        chosen = st.multiselect("Filter by account", sorted({f["account_id"] for f in findings}))
-        shown = [f for f in findings if f["account_id"] in chosen] if chosen else findings
+        f_account, f_typology, f_severity = st.columns(3)
+        chosen = f_account.multiselect("Filter by account", sorted({f["account_id"] for f in findings}))
+        typologies = sorted({f["typology"] for f in findings})
+        chosen_types = f_typology.multiselect("Filter by typology", typologies, format_func=theme.nice)
+        severities = [s for s in ("high", "medium", "low") if any(f["severity"] == s for f in findings)]
+        chosen_sev = f_severity.multiselect("Filter by severity", severities, format_func=theme.nice)
+        shown = [
+            f
+            for f in findings
+            if (not chosen or f["account_id"] in chosen)
+            and (not chosen_types or f["typology"] in chosen_types)
+            and (not chosen_sev or f["severity"] in chosen_sev)
+        ]
+        st.caption(f"Showing {len(shown)} of {len(findings)} findings")
         table = pd.DataFrame(
                 [
                     {
@@ -150,6 +162,16 @@ def render_screening(screening: list[dict]) -> None:
     if not screening:
         st.info("No sanctions or PEP hits at the configured threshold.")
         return
+    f_account, f_match = st.columns(2)
+    chosen = f_account.multiselect("Filter by account", sorted({h["account_id"] for h in screening}), key="screen_account")
+    match_types = sorted({h["match_type"] for h in screening})
+    chosen_match = f_match.multiselect("Filter by match type", match_types, format_func=theme.nice, key="screen_match")
+    shown = [
+        h
+        for h in screening
+        if (not chosen or h["account_id"] in chosen) and (not chosen_match or h["match_type"] in chosen_match)
+    ]
+    st.caption(f"Showing {len(shown)} of {len(screening)} hits")
     st.dataframe(
         pd.DataFrame(
             [
@@ -161,7 +183,7 @@ def render_screening(screening: list[dict]) -> None:
                     "Score": round(h["score"], 3),
                     "Match": theme.nice(h["match_type"]),
                 }
-                for h in screening
+                for h in shown
             ]
         ),
         width="stretch",

@@ -10,6 +10,7 @@ import pytest
 
 from app.cli import BANNER, main
 from app.guardrails.middleware import CARD_RE, luhn_ok
+from app.aml_engine import TXN_CSV
 from app.ledger_mirror import COLUMNS, build_ledger_db
 from app.llm_router import LLMRouterError
 from app.sar_schema import validate_sar
@@ -123,6 +124,7 @@ def test_rebuilding_replaces_the_previous_mirror(tmp_path):
     build_ledger_db(db)
     con = sqlite3.connect(db)
     try:
-        assert con.execute("SELECT COUNT(*) FROM txns").fetchone()[0] == 50
+        expected = sum(1 for _ in csv.DictReader(open(TXN_CSV, newline="", encoding="utf-8")))
+        assert con.execute("SELECT COUNT(*) FROM txns").fetchone()[0] == expected
     finally:
         con.close()

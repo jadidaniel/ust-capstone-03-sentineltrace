@@ -304,6 +304,59 @@ def test_account_filter_narrows_the_findings_table(app):
     assert set(app.dataframe[0].value["Account"]) == {"ACC-9042"}
 
 
+def _findings_table(at):
+    return at.dataframe[0].value
+
+
+def _screening_table(at):
+    return next(d.value for d in at.dataframe if "Match" in d.value.columns)
+
+
+def _multiselect_with_key(at, key):
+    return next(m for m in at.multiselect if m.key == key)
+
+
+def test_findings_list_has_more_than_the_seeded_two(app):
+    table = _findings_table(app)
+    assert len(table) >= 12
+    assert table["Typology"].nunique() >= 5
+
+
+def test_typology_filter_narrows_the_findings_table(app):
+    total = len(_findings_table(app))
+    app.multiselect[1].select("sanctions_match")
+    app.run()
+    shown = _findings_table(app)
+    assert 0 < len(shown) < total
+    assert shown["Typology"].nunique() == 1 and set(shown["Severity"]) == {"High"}
+
+
+def test_severity_filter_narrows_the_findings_table(app):
+    app.multiselect[2].select("medium")
+    app.run()
+    shown = _findings_table(app)
+    assert len(shown) > 0 and set(shown["Severity"]) == {"Medium"}
+
+
+def test_account_and_typology_filters_combine(app):
+    app.multiselect[0].select("ACC-1177")
+    app.multiselect[1].select("sanctions_near_match")
+    app.run()
+    shown = _findings_table(app)
+    assert list(shown["Account"]) == ["ACC-1177"] and len(shown) == 1
+
+
+def test_screening_filters_narrow_the_hits(app):
+    assert len(_screening_table(app)) == 8
+    _multiselect_with_key(app, "screen_account").select("ACC-1177")
+    app.run()
+    assert set(_screening_table(app)["Account"]) == {"ACC-1177"} and len(_screening_table(app)) == 3
+    _multiselect_with_key(app, "screen_match").select("exact")
+    app.run()
+    shown = _screening_table(app)
+    assert list(shown["Transaction"]) == ["T051"]
+
+
 def test_evidence_sits_beside_the_narrative_and_lists_the_cited_transactions(app):
     draft_9042(app)
     evidence = next(d.value for d in app.dataframe if "Transaction" in d.value.columns and "Amount (USD)" in d.value.columns)

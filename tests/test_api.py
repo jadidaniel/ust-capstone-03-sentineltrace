@@ -88,7 +88,8 @@ def test_findings_screening_and_transactions_are_served_masked(client):
     headers = auth(ANALYST, "analyst")
     findings = client.get("/findings", headers=headers).json()
     assert any(f["account_id"] == "ACC-9042" and f["typology"] == "structuring" for f in findings)
-    assert client.get("/screening", headers=headers).json() == []
+    screening = client.get("/screening", headers=headers).json()
+    assert len(screening) == 8 and {h["match_type"] for h in screening} == {"exact", "near"}
     blob = str(client.get("/transactions", headers=headers).json())
     assert "4111 1111 1111 1111" not in blob and "5555 5555 5555 4444" not in blob
 
