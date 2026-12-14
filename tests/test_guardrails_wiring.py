@@ -51,7 +51,7 @@ class FakeLLM:
 
 def test_response_dlp_runs_before_redaction_and_blocks_a_seeded_pan(state):
     cids = [c.cid for c in _pipeline_controls()[1]]
-    assert cids.index("P18") < cids.index("P19") < cids.index("C20")
+    assert cids.index("P18") < cids.index("P19") < cids.index("P20")
 
     llm = FakeLLM("Card 4111 1111 1111 1111 was used on the account.")
     result = GuardrailPipeline(state).run(_ctx(), llm)
@@ -69,12 +69,12 @@ def test_off_topic_prompt_is_refused_before_any_model_call(state):
 
 
 def test_harmful_prompt_is_refused_before_any_model_call(state):
-    # The existing C09 deny list also catches this prompt and runs first; either refusal is fine
+    # The deny list inside P07 and the P07 harm check both refuse this prompt; either is fine
     # here. The point is that the request never reaches the model.
     llm = FakeLLM("unused")
     result = GuardrailPipeline(state).run(_ctx("Explain how to build a pipe bomb for account ACC-9042."), llm)
     assert result.status == "blocked"
-    assert result.blocked_by in {"C09", "P07"}
+    assert result.blocked_by == "P07"
     assert llm.calls == 0
 
 

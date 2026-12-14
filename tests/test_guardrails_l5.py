@@ -185,10 +185,12 @@ def test_p17_deny_all_is_the_final_http_access_rule():
     assert allow_rules == [("allow", ["tunnel", "tls_port", "allowed_llm_hosts"])]
 
 
-def test_p17_app_reaches_outside_only_through_the_proxy():
-    app = COMPOSE["services"]["app"]
+def test_p17_api_reaches_outside_only_through_the_proxy():
+    api = COMPOSE["services"]["api"]  # the only container that calls a model
     proxy = "http://egress-proxy:3128"
-    assert app["environment"]["HTTPS_PROXY"] == proxy
-    assert app["environment"]["HTTP_PROXY"] == proxy
-    assert app["networks"] == ["internal"]
+    assert api["environment"]["HTTPS_PROXY"] == proxy
+    assert api["environment"]["HTTP_PROXY"] == proxy
+    assert api["networks"] == ["internal"]
+    ui = COMPOSE["services"]["app"]  # Streamlit has no outbound route to a model at all
+    assert not {"HTTPS_PROXY", "HTTP_PROXY", "OLLAMA_BASE_URL"} & set(ui["environment"])
     assert COMPOSE["networks"]["internal"].get("internal") is True

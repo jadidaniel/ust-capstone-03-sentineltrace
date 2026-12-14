@@ -127,12 +127,12 @@ def test_kpi_forced_api_failure_falls_back_to_ollama():
     assert result.fallback_reason
 
 
-@gap("router labels the fallback provider 'ollama', the PRD and API contract say 'ollama_fallback' (FR-07) - Member 1")
+@gap("router result has provider_label='ollama_fallback' but provider stays 'ollama', and sar_assistant stores provider, so the API and UI still show 'ollama' (FR-07) - Member 1/2")
 def test_kpi_fallback_is_labelled_ollama_fallback():
     assert _broken_router().chat([{"role": "user", "content": "ping"}]).provider == "ollama_fallback"
 
 
-@gap("default model 'claude-sonnet-5-gama' is not a real model, and claude-sonnet-4-5 is not on the C04 allowlist - Member 1")
+@gap("default model 'claude-sonnet-5-gama' is not a real model, and claude-sonnet-4-5 is not on the P04 allowlist - Member 1")
 def test_default_model_is_real_and_allowlisted():
     model = LLMRouter(env={}).claude_model
     assert model in CURRENT_MODEL_IDS

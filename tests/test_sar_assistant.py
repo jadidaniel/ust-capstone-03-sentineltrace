@@ -166,3 +166,91 @@ def test_reporting_threshold_may_be_quoted_but_other_figures_may_not(report, tmp
     assistant, _ = make_assistant(report, tmp_path, text=other)
     with pytest.raises(SARError, match="amount"):
         assistant.draft("ACC-9042", ANALYST)
+
+
+# ------------------------------------------------------------------ officer edit (FR-08)
+def test_officer_edit_is_regrounded_and_keeps_draft_pending(report, tmp_path):
+    assistant, _ = make_assistant(report, tmp_path)
+    draft = assistant.draft("ACC-9042", ANALYST, case_id="case-9")
+    edited = NARRATIVE_9042.replace("Why: the repeated", "Why: the repeated, reviewed by officer")
+    assistant.edit(draft, OFFICER, edited)
+    assert draft.narrative == edited
+    assert draft.status == "pending_officer_approval"
+    assert draft.edited_by == OFFICER and draft.requires_compliance_hitl is True
+    assert "Edited by: officer-1" not in assistant.draft("ACC-9042", ANALYST).narrative  # fresh draft untouched
+
+
+def test_officer_edit_cannot_add_unknown_txn_or_amount(report, tmp_path):
+    assistant, _ = make_assistant(report, tmp_path)
+    draft = assistant.draft("ACC-9042", ANALYST)
+    original = draft.narrative
+    with pytest.raises(SARError, match="not in the findings"):
+        assistant.edit(draft, OFFICER, NARRATIVE_9042 + " Also T999.")
+    with pytest.raises(SARError, match="amount"):
+        assistant.edit(draft, OFFICER, NARRATIVE_9042.replace("39200.00", "$41,500.00"))
+    assert draft.narrative == original and draft.edited_by is None
+
+
+def test_edit_requires_listed_officer_who_is_not_the_drafter(report, tmp_path):
+    assistant, _ = make_assistant(report, tmp_path)
+    draft = assistant.draft("ACC-9042", ANALYST)
+    with pytest.raises(SARError, match="listed Compliance Officer"):
+        assistant.edit(draft, "random-user", NARRATIVE_9042)
+    assistant.officers = frozenset({ANALYST, OFFICER})
+    with pytest.raises(SARError, match="cannot approve their own"):
+        assistant.edit(draft, ANALYST, NARRATIVE_9042)
+
+
+def test_edit_not_allowed_after_decision(report, tmp_path):
+    assistant, _ = make_assistant(report, tmp_path)
+    draft = assistant.draft("ACC-9042", ANALYST)
+    assistant.approve(draft, OFFICER)
+    with pytest.raises(SARError, match="already approved"):
+        assistant.edit(draft, OFFICER, NARRATIVE_9042)
+
+
+def test_export_names_the_editing_officer(report, tmp_path):
+    assistant, _ = make_assistant(report, tmp_path)
+    draft = assistant.draft("ACC-9042", ANALYST)
+    assistant.edit(draft, OFFICER, NARRATIVE_9042)
+    assistant.approve(draft, OFFICER)
+    exported = assistant.export(draft)
+    assert "Edited by: officer-1" in exported and "Approved by: officer-1" in exported
+
+
+# ------------------------------------------------------------------ review audit spans (FR-08, #24)
+@pytest.fixture
+def review_spans():
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from app.audit import configure_tracing, reset_tracing
+
+    exporter = InMemorySpanExporter()
+    configure_tracing(exporter, simple=True)
+    yield exporter
+    reset_tracing()
+
+
+@pytest.mark.parametrize("action", ["approve", "reject", "edit"])
+def test_each_officer_action_is_audited_with_case_and_actor(report, tmp_path, review_spans, action):
+    assistant, _ = make_assistant(report, tmp_path)
+    draft = assistant.draft("ACC-9042", ANALYST, case_id="case-audit")
+    review_spans.clear()
+    if action == "edit":
+        assistant.edit(draft, OFFICER, NARRATIVE_9042)
+    else:
+        assistant.approve(draft, OFFICER, decision=action == "approve")
+    span = next(s for s in review_spans.get_finished_spans() if s.name == "sar.review")
+    assert span.attributes["action"] == action
+    assert span.attributes["case.id"] == "case-audit" and span.attributes["actor.id"] == OFFICER
+    assert "held by the customer" not in " ".join(str(v) for v in span.attributes.values())
+
+
+def test_refused_review_is_audited_with_error_class_only(report, tmp_path, review_spans):
+    assistant, _ = make_assistant(report, tmp_path)
+    draft = assistant.draft("ACC-9042", ANALYST)
+    review_spans.clear()
+    with pytest.raises(SARError):
+        assistant.approve(draft, "random-user")
+    span = next(s for s in review_spans.get_finished_spans() if s.name == "sar.review")
+    assert span.attributes["error.type"] == "SARPermissionError"

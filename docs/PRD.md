@@ -1,6 +1,6 @@
 # Project 03: FinServ Fraud, AML & KYC Investigator – PRD
 
-As of 2026-12-10 · Author: project team
+As of 2026-12-13 · Author: project team
 
 This PRD turns the UST Global AI Architect Capstone brief for Project 03 (Taciti) into build requirements. It covers an AML/KYC investigation copilot that drafts SAR narratives for Compliance Officer sign-off.
 
@@ -20,6 +20,22 @@ The product is an investigation copilot. It analyzes transactions for structurin
 | Claude-to-Ollama failover | Triggers on forced API failure, answer returned | Guardrail test with a broken API key |
 | Compliance sign-off | Every SAR draft has requires_compliance_hitl = True | Schema test and UI test |
 
+## Technology stack
+
+The capstone's recommended stack, and what this project uses for each item.
+
+| Component | Choice in this project | Status |
+| --- | --- | --- |
+| API and gateway | FastAPI (`app/api.py`, run with `uvicorn app.api:create_app --factory`): `/cases`, `/cases/{id}/edit\|approve\|reject\|file\|export`, `DELETE /cases/{id}` erase, ledger views, bearer JWT check, demo mock issuer | Done; real OIDC is out of scope |
+| Agent orchestration | LangGraph (`app/agents/pipeline.py`). CrewAI is not used | Done |
+| Analytics store | DuckDB (`app/aml_engine.py`) | Done |
+| PII and PCI masking | Custom vault: Luhn (PAN), Verhoeff (Aadhaar), IBAN mod-97, SSN and API-key regex (`app/guardrails/middleware.py`). Presidio is not used (decision: keep the custom vault) | Done |
+| Review UI | Streamlit (`ui/streamlit_app.py`, client in `ui/api_client.py`). It calls the FastAPI service over HTTP for every action | Done |
+| Model access | Claude primary, Ollama fallback, through `app/llm_router.py` only | Done |
+| Packaging | Docker: `Dockerfile` and `docker-compose.prod.yml` (ingress, app, egress proxy, Ollama) | Done; not run on a host with Docker yet |
+
+**Frontend decision:** the MVP UI is Streamlit. React, Angular, and a Node.js backend are outside the recommended stack and this scope. They would add a second runtime, a separate image, and an extra auth hop, and they would need new egress, non-root, and 24-control checks in a two-day build. CLAUDE.md also keeps every LLM call, mask, and guardrail in the Python app, so Node cannot own model calls. A React front end is a post-MVP option.
+
 ## Users and scope
 
 | Persona | Need | Access |
@@ -30,7 +46,7 @@ The product is an investigation copilot. It analyzes transactions for structurin
 
 **In scope:** transaction analysis on the synthetic DuckDB ledger, sanctions and PEP fuzzy matching against mock lists, PII and PCI masking, the SAR draft with HITL approval, the Streamlit review UI, and the 24-control guardrail suite.
 
-**Out of scope:** real bank data, automatic SAR filing with FinCEN or any regulator, automatic account freezes, live sanctions feeds, KYC document OCR, and production identity integration beyond a mock OIDC issuer.
+**Out of scope:** real bank data, automatic SAR filing with FinCEN or any regulator, automatic account freezes, live sanctions feeds, KYC document OCR, storing or matching government ID numbers (Aadhaar, PAN, passport, SSN, licence numbers: excluded by data-handling policy, so the document check uses type, country, expiry and KYC status only), production identity integration beyond a mock OIDC issuer, and a React, Angular, or Node.js front end (post-MVP option; see Technology stack).
 
 ## Functional requirements
 
@@ -41,11 +57,13 @@ The product is an investigation copilot. It analyzes transactions for structurin
 | FR-03 | Screen counterparties against sanctions_list.csv with fuzzy matching | Match score returned for each beneficiary; threshold configurable |
 | FR-04 | Mask PANs (Luhn), IBANs, Aadhaar (Verhoeff), and SSNs before any LLM call | Masked prompt captured in tests contains no raw identifiers |
 | FR-05 | Draft a SAR narrative with Who, What, When, Where, Why, citing txn_ids only | Groundedness check passes; every ID and amount exists in the ledger |
-| FR-06 | Set requires_compliance_hitl = True on every SAR output and block auto-filing | Filing endpoint returns 403 without officer approval |
+| FR-06 | Set requires_compliance_hitl = True on every SAR output and block auto-filing | FastAPI `POST /cases/{id}/file` returns 403 without officer approval |
 | FR-07 | Route LLM calls through the Claude primary and Ollama fallback router | Forced API failure returns an answer labeled provider = ollama_fallback |
-| FR-08 | Show flagged accounts, screening hits, and the SAR draft in a Streamlit review screen | Officer can approve, edit, or reject; each action is audited |
+| FR-08 | Show flagged accounts, screening hits, and the SAR draft in a Streamlit review screen. Streamlit calls the FastAPI service over HTTP and does not call a model | Officer can approve, edit, or reject; each action is audited; edits pass the same grounding checks as a draft |
 | FR-09 | Emit an audit span for every tool call and model call | OTel spans appear in the collector with case ID and actor |
 | FR-10 | Run a 3-subagent pipeline: TxnAnalyzerAgent, SanctionsScreenAgent, SARDrafterAgent | End-to-end run produces a SAR draft in under 3 minutes |
+| FR-11 | Onboarding (KYC) screening: screen a customer's name (with aliases), address, photo and document independently against the watchlist, and flag alternate identities that match through more than one attribute | Each attribute returns its own result; an exact or alias name returns `exact` or `alias`; a watchlist address with another name still alerts; the document never alerts on its own; the mobile number is stored masked only |
+| FR-12 | Image (face) screening of the onboarding photo against watchlist reference photos, through the llm_router and guardrails, phase 2, off by default (`IMAGE_SCREENING_ENABLED=true`) | Low-confidence or non-JSON answers are `inconclusive` and never clear a customer silently; a provider failure is `unavailable`; the prompt contains no name, address or mobile |
 
 ## Architecture and LLM routing
 
@@ -68,6 +86,8 @@ All data is synthetic. The team generates it with Claude Desktop prompts from th
 | --- | --- | --- |
 | data/aml_transactions.csv | 50 transactions across 5 accounts | ACC-9042 has 4 deposits of $9,800 on consecutive days; one account carries fake card PANs that pass Luhn |
 | data/sanctions_list.csv | 10 fictional sanctioned or PEP names | Used only for mock screening; no real names |
+| data/watchlist_profiles.csv | Synthetic profiles for the same 10 entities: aliases, addresses, countries (several entities hold two identities) | Generated by `scripts/build_watchlist_data.py`; fictional only |
+| data/watchlist_photos/ | Generated labelled colour tiles used as watchlist reference photos | Not faces of real people; exercise the image path offline |
 | data/aml_rules/sar_guidelines.md | Rules for a 5Ws SAR narrative | Narrative must cite txn_id and timestamp for each anomaly |
 | data/aml_ledger.db (optional) | Mirror of the transaction table for the SQLite MCP server | Same schema as the CSV |
 
@@ -162,6 +182,9 @@ The brief names these frameworks. The design choices below are engineering inter
 | Teams merge conflicts in shared CLAUDE.md | Medium | Single owner (Member 1); changes by PR only |
 | Regex masking misses an identifier format | Medium | Checksum validation plus red-team probes with varied spacing |
 | Scope too large for two days | High | Cut Connectors and memory first; keep the 10 functional requirements |
+| Team expects a React or Node front end | Medium | Keep Streamlit for MVP; confirm with mentors; a React UI is a post-MVP item |
+| Vision-model face matching is unreliable and can be biased | High | Image screening is off by default, returns `inconclusive` below 0.85 confidence, and is a triage signal for a human only |
+| Personal data in the onboarding form | Medium | Mobile stored masked; photo re-encoded without metadata and kept in memory only; erase route removes profile and photo; no personal data in logs, spans or prompts |
 
 ## Open questions
 
@@ -170,6 +193,9 @@ The brief names these frameworks. The design choices below are engineering inter
 - [ ] **Connectors:** are Jira or ServiceNow mock connectors required for the demo, or optional?
 - [ ] **Guardrail source:** the brief points to a local D:\ folder for the 24-control app. Is that folder available to every team, or should the team build the controls from this PRD?
 - [ ] **Aadhaar and SSN masking:** confirm which formats the mock data includes, since Aadhaar uses Verhoeff and SSN has no checksum in the brief.
+- [ ] **Frontend:** is a React or Angular front end with a Node.js backend a stated requirement? The MVP keeps Streamlit (see Technology stack).
+- [x] **Presidio:** decided 2026-12-13: keep the custom vault; Presidio is not adopted.
+- [x] **Streamlit to API:** decided 2026-12-13: the UI calls FastAPI over HTTP for every action; it never imports the pipeline or a model.
 
 ## Sources
 

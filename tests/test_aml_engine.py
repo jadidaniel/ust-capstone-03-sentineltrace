@@ -94,3 +94,13 @@ def test_sanctions_exact_and_near_match(tmp_path):
 
 def test_shipped_data_has_no_sanctions_hits(report):
     assert not [f for f in report.findings if f.typology.startswith("sanctions")]
+
+
+def test_every_finding_carries_ledger_timestamps():
+    report = analyze()
+    assert report.findings
+    for f in report.findings:
+        assert f.timestamps and len(f.timestamps) == len(f.txn_ids)
+        assert f.first_timestamp <= f.last_timestamp
+    (s,) = [f for f in report.findings if f.account_id == "ACC-9042" and f.typology == "structuring"]
+    assert s.first_timestamp == "2026-11-02"

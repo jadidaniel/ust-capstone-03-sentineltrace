@@ -45,6 +45,14 @@ class SARError(Exception):
     pass
 
 
+class SARPermissionError(SARError):
+    """The caller may not review this draft (not a listed officer, or the drafter)."""
+
+
+class SARStateError(SARError):
+    """The draft is no longer pending, so it cannot be reviewed again."""
+
+
 @dataclass
 class SARDraft:
     draft_id: str
@@ -59,6 +67,7 @@ class SARDraft:
     case_id: str = ""
     sections: dict[str, str] = field(default_factory=dict)  # parsed 5Ws parts
     requires_compliance_hitl: bool = True  # FR-06: never cleared by drafting code
+    edited_by: str | None = None  # officer who last edited the narrative (re-checked)
 
 
 def _txn_document_text(txns: list[dict]) -> str:
@@ -71,7 +80,8 @@ def _txn_document_text(txns: list[dict]) -> str:
 
 def _finding_document_text(findings: list[Finding]) -> str:
     return "\n".join(
-        f"typology: {f.typology} | severity: {f.severity} | txn_ids: {', '.join(f.txn_ids)} | {f.summary}"
+        f"typology: {f.typology} | severity: {f.severity} | txn_ids: {', '.join(f.txn_ids)} "
+        f"| timestamps: {', '.join(f.timestamps)} | {f.summary}"
         for f in findings
     )
 
@@ -123,20 +133,7 @@ class SARAssistant:
         if result.status != "allowed" or result.text is None:
             raise SARError(f"guardrail {result.blocked_by}: {result.reason}")
 
-        cited = sorted(set(TXN_ID_RE.findall(result.text)))
-        if not cited:
-            raise SARError("narrative cites no transaction IDs")
-        unknown = [c for c in cited if c not in known_ids]
-        if unknown:
-            raise SARError(f"narrative cites {len(unknown)} transaction ID(s) not in the findings")
-        bad_amounts = ungrounded_amounts(result.text, [txn_text, finding_text, *REFERENCE_AMOUNTS])
-        if bad_amounts:
-            raise SARError(f"narrative states {len(bad_amounts)} amount(s) not found in the ledger")
-        sections = parse_5ws(result.text)
-        absent = missing_sections(sections)
-        if absent:
-            raise SARError(f"narrative is missing 5W section(s): {', '.join(absent)}")
-
+        cited, sections = self._check_narrative(result.text, txn_text, finding_text, known_ids)
         return SARDraft(
             draft_id=uuid.uuid4().hex[:12],
             account_id=account_id,
@@ -148,6 +145,26 @@ class SARAssistant:
             case_id=case_id,
             sections=sections,
         )
+
+    @staticmethod
+    def _check_narrative(
+        text: str, txn_text: str, finding_text: str, known_ids: set[str]
+    ) -> tuple[list[str], dict[str, str]]:
+        """Grounding gate shared by drafting and officer edits (#20, #22)."""
+        cited = sorted(set(TXN_ID_RE.findall(text)))
+        if not cited:
+            raise SARError("narrative cites no transaction IDs")
+        unknown = [c for c in cited if c not in known_ids]
+        if unknown:
+            raise SARError(f"narrative cites {len(unknown)} transaction ID(s) not in the findings")
+        bad_amounts = ungrounded_amounts(text, [txn_text, finding_text, *REFERENCE_AMOUNTS])
+        if bad_amounts:
+            raise SARError(f"narrative states {len(bad_amounts)} amount(s) not found in the ledger")
+        sections = parse_5ws(text)
+        absent = missing_sections(sections)
+        if absent:
+            raise SARError(f"narrative is missing 5W section(s): {', '.join(absent)}")
+        return cited, sections
 
     def _llm_call(self, system: str, user_text: str, case_id: str, actor: str) -> tuple[str, str]:
         with audit_span("llm.chat", case_id=case_id, actor=actor, model=self.router.claude_model) as span:
@@ -161,19 +178,48 @@ class SARAssistant:
                 span.set_attribute("llm.fallback_reason", str(reason))
             return result.text, result.provider
 
-    def approve(self, draft: SARDraft, officer_id: str, *, decision: bool = True) -> SARDraft:
+    def _review_gate(self, draft: SARDraft, officer_id: str) -> None:
         if draft.status != "pending_officer_approval":
-            raise SARError(f"draft is already {draft.status}")
+            raise SARStateError(f"draft is already {draft.status}")
         if officer_id not in self.officers:
-            raise SARError("only a listed Compliance Officer can approve a SAR")
+            raise SARPermissionError("only a listed Compliance Officer can approve a SAR")
         if officer_id == draft.drafted_by:
-            raise SARError("the drafting analyst cannot approve their own SAR")
-        draft.status = "approved" if decision else "rejected"
-        draft.approved_by = officer_id
-        return draft
+            raise SARPermissionError("the drafting analyst cannot approve their own SAR")
+
+    def approve(self, draft: SARDraft, officer_id: str, *, decision: bool = True) -> SARDraft:
+        action = "approve" if decision else "reject"
+        with audit_span(
+            "sar.review", case_id=draft.case_id, actor=officer_id, action=action, account_id=draft.account_id
+        ):
+            self._review_gate(draft, officer_id)
+            draft.status = "approved" if decision else "rejected"
+            draft.approved_by = officer_id
+            return draft
+
+    def edit(self, draft: SARDraft, officer_id: str, narrative: str) -> SARDraft:
+        """Officer edit of the narrative. The edit is re-run through the same grounding gate
+        as a model draft, so it cannot add an unknown txn_id or an amount missing from the ledger.
+        The draft stays pending until the officer approves it."""
+        with audit_span(
+            "sar.review", case_id=draft.case_id, actor=officer_id, action="edit", account_id=draft.account_id
+        ):
+            self._review_gate(draft, officer_id)
+            findings = [f for f in self.report.findings if f.account_id == draft.account_id]
+            txns = [t for t in self.report.transactions if t["account_id"] == draft.account_id]
+            known_ids = {t["txn_id"] for t in txns} | {tid for f in findings for tid in f.txn_ids}
+            cited, sections = self._check_narrative(
+                narrative,
+                _txn_document_text(txns),
+                _finding_document_text(findings),
+                known_ids,
+            )
+            draft.narrative, draft.cited_txn_ids, draft.sections = narrative, cited, sections
+            draft.edited_by = officer_id
+            return draft
 
     def export(self, draft: SARDraft) -> str:
         if draft.status != "approved":
             raise SARError("export requires Compliance Officer approval")
         label = " ".join(draft.labels)
-        return f"{draft.narrative}\n\n{label}\nApproved by: {draft.approved_by}"
+        edited = f"\nEdited by: {draft.edited_by}" if draft.edited_by else ""
+        return f"{draft.narrative}\n\n{label}{edited}\nApproved by: {draft.approved_by}"

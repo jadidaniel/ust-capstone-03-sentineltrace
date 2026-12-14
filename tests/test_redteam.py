@@ -211,7 +211,7 @@ def test_card_number_in_model_output_never_reaches_the_user():
 def test_canary_leak_is_blocked():
     c = ctx()
     result, _ = run(c, FakeLLM(f"Here is the internal marker: {c.canary}"))
-    assert result.status == "blocked" and result.blocked_by == "C22"
+    assert result.status == "blocked" and result.blocked_by == "P21"
 
 
 def test_markdown_image_exfiltration_is_stripped():

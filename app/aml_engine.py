@@ -37,6 +37,15 @@ class Finding:
     txn_ids: tuple[str, ...]
     summary: str
     severity: str  # low | medium | high
+    timestamps: tuple[str, ...] = ()  # ledger timestamp (ISO date) of each flagged txn, aligned with txn_ids (FR-02)
+
+    @property
+    def first_timestamp(self) -> str:
+        return min(self.timestamps, default="")
+
+    @property
+    def last_timestamp(self) -> str:
+        return max(self.timestamps, default="")
 
 
 @dataclass(frozen=True)
@@ -49,6 +58,7 @@ class ScreeningHit:
     entity_name: str  # public mock-list entry
     score: float  # 1.0 = exact (case-insensitive), otherwise SequenceMatcher ratio
     match_type: str  # exact | near
+    timestamp: str = ""  # ledger timestamp (ISO date) of the flagged txn
 
 
 @dataclass
@@ -92,6 +102,7 @@ def detect_structuring(con: duckdb.DuckDBPyConnection) -> list[Finding]:
                         account_id=account,
                         typology="structuring",
                         txn_ids=tuple(t for t, _, _ in run),
+                        timestamps=tuple(d.isoformat() for _, d, _ in run),
                         summary=(
                             f"{len(run)} cash deposits of $9,000-$9,999.99 on consecutive days "
                             f"{run[0][1]} to {run[-1][1]}, totalling ${total:,.2f}"
@@ -105,7 +116,7 @@ def detect_structuring(con: duckdb.DuckDBPyConnection) -> list[Finding]:
 def detect_velocity(con: duckdb.DuckDBPyConnection) -> list[Finding]:
     rows = con.execute(
         f"""
-        SELECT account_id, txn_id, n FROM (
+        SELECT account_id, txn_id, CAST(date AS VARCHAR), n FROM (
             SELECT account_id, txn_id, date,
                    COUNT(*) OVER (
                        PARTITION BY account_id ORDER BY date
@@ -118,23 +129,29 @@ def detect_velocity(con: duckdb.DuckDBPyConnection) -> list[Finding]:
         [VELOCITY_MIN_TXNS],
     ).fetchall()
 
-    by_account: dict[str, list[tuple[str, int]]] = defaultdict(list)
-    for account, txn_id, n in rows:
-        by_account[account].append((txn_id, n))
+    by_account: dict[str, list[tuple[str, str, int]]] = defaultdict(list)
+    for account, txn_id, day, n in rows:
+        by_account[account].append((txn_id, day, n))
 
     return [
         Finding(
             account_id=account,
             typology="velocity",
-            txn_ids=tuple(t for t, _ in items),
+            txn_ids=tuple(t for t, _, _ in items),
+            timestamps=tuple(d for _, d, _ in items),
             summary=(
-                f"Up to {max(n for _, n in items)} transactions inside a "
+                f"Up to {max(n for _, _, n in items)} transactions inside a "
                 f"{VELOCITY_WINDOW_DAYS + 1}-day window (threshold {VELOCITY_MIN_TXNS})"
             ),
             severity="medium",
         )
         for account, items in by_account.items()
     ]
+
+
+def similarity(folded_a: str, folded_b: str) -> float:
+    """Shared name score: 1.0 for an exact (already casefolded) match, else a sequence ratio."""
+    return 1.0 if folded_a == folded_b else SequenceMatcher(None, folded_a, folded_b).ratio()
 
 
 def resolve_threshold(threshold: float | None = None) -> float:
@@ -148,18 +165,18 @@ def resolve_threshold(threshold: float | None = None) -> float:
 def screen_hits(con: duckdb.DuckDBPyConnection, threshold: float | None = None) -> list[ScreeningHit]:
     """Best-scoring sanctions entry for every counterparty at or above ``threshold`` (FR-03)."""
     threshold = resolve_threshold(threshold)
-    counterparties = con.execute("SELECT account_id, txn_id, counterparty FROM txns").fetchall()
+    counterparties = con.execute("SELECT account_id, txn_id, counterparty, CAST(date AS VARCHAR) FROM txns").fetchall()
     entries = con.execute("SELECT entity_name FROM sanctions").fetchall()
     names = [(name, name.strip().casefold()) for (name,) in entries]
 
     hits: list[ScreeningHit] = []
-    for account, txn_id, counterparty in counterparties:
+    for account, txn_id, counterparty, day in counterparties:
         key = (counterparty or "").strip().casefold()
         if not key:
             continue
         best_name, best_score = "", 0.0
         for display, folded in names:
-            score = 1.0 if key == folded else SequenceMatcher(None, key, folded).ratio()
+            score = similarity(key, folded)
             if score > best_score:
                 best_name, best_score = display, score
         if best_name and best_score >= threshold:
@@ -171,23 +188,25 @@ def screen_hits(con: duckdb.DuckDBPyConnection, threshold: float | None = None) 
                     entity_name=best_name,
                     score=round(best_score, 4),
                     match_type="exact" if best_score == 1.0 else "near",
+                    timestamp=day,
                 )
             )
     return hits
 
 
 def hits_to_findings(hits: list[ScreeningHit]) -> list[Finding]:
-    grouped: dict[tuple[str, str], list[str]] = defaultdict(list)  # (account, typology) -> txn ids
+    grouped: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)  # (account, typology) -> (txn id, date)
     for hit in hits:
         typology = "sanctions_match" if hit.match_type == "exact" else "sanctions_near_match"
-        grouped[(hit.account_id, typology)].append(hit.txn_id)
+        grouped[(hit.account_id, typology)].append((hit.txn_id, hit.timestamp))
 
     severity = {"sanctions_match": "high", "sanctions_near_match": "medium"}
     return [
         Finding(
             account_id=account,
             typology=typology,
-            txn_ids=tuple(ids),
+            txn_ids=tuple(t for t, _ in ids),
+            timestamps=tuple(d for _, d in ids if d),
             summary=f"{len(ids)} counterparty name(s) {'match' if typology == 'sanctions_match' else 'closely resemble'} a sanctions/PEP list entry",
             severity=severity[typology],
         )
@@ -200,16 +219,17 @@ def screen_sanctions(con: duckdb.DuckDBPyConnection, threshold: float | None = N
 
 
 def detect_card_exposure(rows: list[dict]) -> list[Finding]:
-    hits: dict[str, list[str]] = defaultdict(list)
+    hits: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for row in rows:
         memo = row.get("memo") or ""
         if any(luhn_ok(m.group(0)) for m in CARD_RE.finditer(memo)):
-            hits[row["account_id"]].append(row["txn_id"])
+            hits[row["account_id"]].append((row["txn_id"], str(row.get("date") or "")))
     return [
         Finding(
             account_id=account,
             typology="card_data_exposure",
-            txn_ids=tuple(ids),
+            txn_ids=tuple(t for t, _ in ids),
+            timestamps=tuple(d for _, d in ids if d),
             summary=f"{len(ids)} memo field(s) contain a card number (masked in all outputs)",
             severity="medium",
         )

@@ -1,0 +1,11 @@
+entity_id,primary_name,aliases,addresses,countries,entity_type,status,photo_file
+WL-001,Volkov Meridian Holdings,V. Meridian Holdings Ltd|Volkov Meridian Hldgs,"14 Harbour Quay, Testport",XX,ENTITY,SANCTIONED,watchlist_photos/WL-001.png
+WL-002,Desmond Argent Trading Co,D. Argent Trading,"7 Mill Row, Sampleford",YY,ENTITY,SANCTIONED,watchlist_photos/WL-002.png
+WL-003,Riverline Shadow Logistics,Riverline Logistics Shadow,"102 Dock Lane, Fictionville",ZZ,ENTITY,SANCTIONED,watchlist_photos/WL-003.png
+WL-004,Caspian Vale Ventures,Caspian Vale Ventures LLP,"3 Lantern Court, Testport",XX,ENTITY,SANCTIONED,watchlist_photos/WL-004.png
+WL-005,Orlov Fenwick Partners,O. Fenwick Partners,"55 Cedar Way, Sampleford",YY,ENTITY,SANCTIONED,watchlist_photos/WL-005.png
+WL-006,Ilse Marrow Kantor,Ilse M. Kantor|Ilse Marrow-Kantor,"9 Pine Crescent, Fictionville|21 Quarry Road, Testport",ZZ|XX,INDIVIDUAL,PEP,watchlist_photos/WL-006.png
+WL-007,Tomas Brindle Okafor,T. Brindle Okafor,"40 Willow Terrace, Sampleford",XX,INDIVIDUAL,PEP,watchlist_photos/WL-007.png
+WL-008,Sanaa Quill Dorsetti,Sanaa Q. Dorsetti|S. Quill,"8 Bramble Lane, Testport",YY,INDIVIDUAL,PEP,watchlist_photos/WL-008.png
+WL-009,Halden Forge Imports,Halden Forge Import Co,"66 Anvil Street, Fictionville",ZZ,ENTITY,SANCTIONED,watchlist_photos/WL-009.png
+WL-010,Mirela Stroud Vance,Mirela S. Vance|M. Stroud-Vance,"12 Juniper Close, Sampleford|5 Kiln Yard, Testport",XX|YY,INDIVIDUAL,PEP,watchlist_photos/WL-010.png

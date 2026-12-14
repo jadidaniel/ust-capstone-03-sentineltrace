@@ -1,22 +1,14 @@
-"""SentinelTrace investigator review screen (Streamlit).
+"""AML/KYC Investigation Assistant (Streamlit review screen, FR-08).
 
-Talks only to the backend API (contract/schemas.py); it never imports backend
-code or calls a model. During development, point it at the mock:
+Run from the repo root (API first):
+    uvicorn app.api:create_app --factory --port 8000
+    streamlit run ui/streamlit_app.py
 
-    uvicorn ui.mock_api:app --port 8001
-    streamlit run ui/streamlit_app.py          # API_URL defaults to http://127.0.0.1:8001
-
-Safety rules for this file:
-  - Model-written text is shown only in text areas or tables, never rendered as markdown or
-    HTML, so links, images and scripts in a narrative do nothing (guardrail 19).
-  - The only HTML rendered comes from ui/theme.py, which escapes every string it prints.
-  - Any server string placed in a markdown message goes through md_escape().
+The UI is a client of the FastAPI service (ui/api_client.py). It never calls a model, the
+pipeline, or the ledger directly. All text is shown as plain text (no unsafe HTML), so model
+output cannot inject markup (#22). The only HTML rendered comes from ui/theme.py (escaped, fixed tones).
 """
 
-from __future__ import annotations
-
-import hashlib
-import re
 import sys
 from pathlib import Path
 
@@ -24,308 +16,311 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import httpx  # noqa: E402
 import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 
-from contract.schemas import CaseDetail, SARDraft, SARSections  # noqa: E402
 from ui import theme  # noqa: E402
-from ui.api_client import MOCK_USERS, ApiClient, ApiError  # noqa: E402
+from ui.api_client import ApiClient, ApiError  # noqa: E402
 
-SEVERITY_ICON = {"high": "🔴", "medium": "🟠", "low": "🟡"}
-SECTION_NAMES = ("who", "what", "when", "where", "why")
-_MD_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~:])")
-
-
-def md_escape(text: str) -> str:
-    """Escape markdown so server text is shown literally."""
-    return _MD_SPECIAL.sub(r"\\\1", text)
+SECTION_LABELS = {"who": "Who", "what": "What", "when": "When", "where": "Where", "why": "Why"}
+DOCUMENT_TYPES = ["national_id", "passport", "driving_licence", "utility_bill", "other"]  # type only, never a number
+KYC_STATUSES = ["pending", "verified", "expired"]
+ATTRIBUTE_LABELS = {"name": "Name", "address": "Address", "image": "Photo (image)", "document": "Document (context)"}
 
 
-def flash(message: str, kind: str = "success") -> None:
-    st.session_state["flash"] = (kind, message)
+@st.cache_resource
+def default_client() -> ApiClient:
+    return ApiClient()
 
 
-def show_flash() -> None:
-    if "flash" in st.session_state:
-        kind, message = st.session_state.pop("flash")
-        getattr(st, kind)(message)
+def get_client() -> ApiClient:
+    """A client placed in session state wins (used by tests); otherwise the shared HTTP client."""
+    return st.session_state.get("api_client") or default_client()
 
 
-def call(fn, *args, ok: str | None = None, **kwargs):
-    """Run an API call; on success optionally flash `ok` and rerun, on failure show the error."""
-    try:
-        result = fn(*args, **kwargs)
-    except ApiError as exc:
-        st.error(f"Request refused ({exc.status}): {md_escape(exc.detail)}")
-        return None
-    if ok:
-        flash(ok)
-        st.rerun()
-    return result
+def narrative_text(payload: dict) -> str:
+    sections = payload["narrative"]
+    return "\n".join(f"{label}: {sections.get(key, '')}" for key, label in SECTION_LABELS.items())
 
 
-# --------------------------------------------------------------------------- page
-st.set_page_config(page_title="SentinelTrace · AML Review", page_icon="🛡️", layout="wide")
-theme.inject()
-
-with st.sidebar:
-    theme.brand()
-    st.subheader("Sign in")
-    user_label = st.selectbox("User", list(MOCK_USERS), key="user", help="Mock OIDC login for development.")
-    token, role = MOCK_USERS[user_label]
-    is_officer = role == "compliance_officer"
-    api = ApiClient(token)
-
-    try:
-        h = api.health()
+def render_case(case: dict, client: ApiClient, officer_id: str) -> None:
+    payload, case_id = case["payload"], case["case_id"]
+    status = "filed" if case["filed"] else payload["status"]
+    with st.container(border=True):
+        st.markdown(f"**Case {case_id}** · account {case['account_id']}")
         theme.show_pills(
-            theme.pill("Claude", "ok" if h.claude_available else "danger", "●"),
-            theme.pill("Ollama", "ok" if h.ollama_available else "danger", "●"),
+            theme.pill(theme.STATUS_LABEL.get(status, theme.nice(status)), theme.STATUS_TONE.get(status, "neutral")),
+            theme.pill(f"Drafted via {payload['provider']}", "warn" if payload["provider"] != "claude" else "info"),
         )
-    except ApiError as exc:
-        st.error(f"Backend unreachable: {md_escape(exc.detail)}")
-        st.stop()
-
-    cases = call(api.cases)
-    if cases is None:
-        st.stop()
-    st.subheader("Cases")
-    if not cases:
-        st.info("No flagged cases assigned to you.")
-        st.stop()
-    by_id = {c.case_id: c for c in cases}
-    case_id = st.radio(
-        "Flagged accounts",
-        list(by_id),
-        format_func=lambda cid: (
-            f"{SEVERITY_ICON[by_id[cid].max_severity]} {by_id[cid].account_id} · "
-            f"{', '.join(theme.nice(t) for t in by_id[cid].typologies)}"
-        ),
-        key=f"case-{token}",
-        label_visibility="collapsed",
-    )
-
-    simulate_outage = False
-    if h.simulated:  # only the mock API can fake an outage; the real one ignores the flag
-        st.subheader("Demo controls")
-        simulate_outage = st.toggle(
-            "Simulate Claude outage",
-            key="outage",
-            help="Mock API only: the draft is labelled as coming from the Ollama fallback.",
-        )
-
-case: CaseDetail | None = call(api.case, case_id)
-if case is None:
-    st.stop()
-
-draft_status = case.draft.status if case.draft else None
-st.title(case.account_id)
-theme.show_pills(
-    theme.pill(theme.ROLE_LABEL[role], "info", "👤"),
-    theme.pill(f"SAR: {theme.STATUS_LABEL[draft_status]}", theme.STATUS_TONE[draft_status]),
-    theme.pill("Synthetic data only", "neutral"),
-    theme.pill("Officer approval required for every SAR", "neutral", "🔒"),
-)
-show_flash()
-
-flagged_ids = {tid for f in case.findings for tid in f.txn_ids}
-flagged_amount = sum(t.amount_usd for t in case.transactions if t.txn_id in flagged_ids)
-m1, m2, m3, m4 = st.columns(4)
-m1.metric("Flagged transactions", len(flagged_ids))
-m2.metric("Flagged amount", f"${flagged_amount:,.2f}")
-m3.metric("Typologies", len({f.typology for f in case.findings}))
-m4.metric("Sanctions / PEP hits", len(case.sanctions_hits))
-
-# A radio keeps the chosen view across reruns (st.tabs jumps back to the first tab).
-view = st.radio(
-    "View", ["Evidence", "SAR draft", "Audit trail"], horizontal=True, key="view", label_visibility="collapsed"
-)
-
-# --------------------------------------------------------------------------- evidence
-if view == "Evidence":
-    st.subheader("Findings")
-    st.dataframe(
-        pd.DataFrame(
-            [
-                {
-                    "Severity": f"{SEVERITY_ICON[f.severity]} {f.severity.capitalize()}",
-                    "Typology": theme.nice(f.typology),
-                    "Transactions": ", ".join(f.txn_ids),
-                    "What was found": f.summary,
-                }
-                for f in case.findings
-            ]
-        ),
-        hide_index=True,
-        width="stretch",
-        column_config={"What was found": st.column_config.TextColumn(width="large")},
-    )
-
-    st.subheader("Sanctions and PEP screening")
-    if case.sanctions_hits:
-        st.dataframe(
-            pd.DataFrame(
-                [
-                    {
-                        "Transaction": s.txn_id,
-                        "Counterparty": s.counterparty,
-                        "Matched entity": s.matched_entity,
-                        "List": s.list_type,
-                        "Match score": s.score,
-                        "Threshold": s.threshold,
-                    }
-                    for s in case.sanctions_hits
-                ]
-            ),
-            hide_index=True,
-            width="stretch",
-            column_config={
-                "Match score": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%.0f%%"),
-                "Threshold": st.column_config.NumberColumn(format="%.0f%%"),
-            },
-        )
-    else:
-        st.success("No counterparty matched the sanctions or PEP list.")
-
-    st.subheader("Transactions")
-    st.caption("Card numbers and other identifiers are masked before they reach this screen.")
-    st.dataframe(
-        pd.DataFrame(
-            [
-                {
-                    "Flagged": t.txn_id in flagged_ids,
-                    "Txn ID": t.txn_id,
-                    "Date": t.date,
-                    "Counterparty": t.counterparty,
-                    "Type": theme.nice(t.txn_type.lower()),
-                    "Amount": t.amount_usd,
-                    "Channel": t.channel.capitalize() if len(t.channel) > 3 else t.channel,
-                    "Memo": t.memo,
-                }
-                for t in case.transactions
-            ]
-        ),
-        hide_index=True,
-        width="stretch",
-        column_config={
-            "Flagged": st.column_config.CheckboxColumn(width="small"),
-            "Amount": st.column_config.NumberColumn(format="dollar"),
-        },
-    )
-
-
-# --------------------------------------------------------------------------- SAR draft
-def draft_badges(d: SARDraft) -> None:
-    if d.provider == "claude":
-        provider = theme.pill(f"Provider: Claude ({d.model})", "ok", "✓")
-    else:
-        provider = theme.pill("Fallback model in use", "warn", "⚠")
-    pills = [theme.pill("AI-generated", "info", "🤖"), provider]
-    if d.grounded:
-        pills.append(theme.pill("Grounded: IDs and amounts match the ledger", "ok", "✓"))
-    theme.show_pills(*pills)
-    st.caption(md_escape(d.ai_label))
-    if d.provider != "claude":
-        st.warning(
-            f"Fallback: Ollama ({md_escape(d.model)}) answered because Claude was unavailable. "
-            f"Reason: {md_escape(d.fallback_reason or 'not given')}"
-        )
-    if not d.grounded:
-        st.error("Not grounded. Approval is blocked until the narrative is fixed or rejected.")
-        for issue in d.grounding_issues:
-            st.text(f"• {issue}")
-
-
-def sections_editor(d: SARDraft, editable: bool) -> SARSections:
-    values = {}
-    left, right = st.columns(2, gap="large")
-    placement = {"who": left, "what": left, "when": left, "where": right, "why": right}
-    heights = {"who": 68, "what": 130, "when": 68, "where": 68, "why": 190}
-    for name in SECTION_NAMES:
-        saved = getattr(d.sections, name)
-        with placement[name]:
-            # The key includes the saved text, so the box refreshes when the server copy changes.
-            values[name] = st.text_area(
-                name.capitalize(),
-                value=saved,
-                key=f"{d.draft_id}-{name}-{hashlib.sha1(saved.encode()).hexdigest()[:8]}",
-                disabled=not editable,
-                height=heights[name],
-            )
-    return SARSections(**values) if all(v.strip() for v in values.values()) else d.sections
-
-
-if view == "SAR draft":
-    d = case.draft
-    if d is None or d.status == "rejected":
-        if d is not None:
-            st.info(f"The previous draft was rejected by {md_escape(d.decided_by or 'an officer')}.")
-        else:
-            st.info("No SAR draft yet. Run the investigation to analyse the transactions, screen the parties and draft a narrative.")
-        if st.button("Run investigation", type="primary"):
-            with st.spinner("Running TxnAnalyzer → SanctionsScreen → SARDrafter..."):
-                call(api.investigate, case.case_id, simulate_outage, ok="Draft created.")
-    else:
-        draft_badges(d)
         st.caption(
-            f"Draft {d.draft_id} · {theme.STATUS_LABEL[d.status].lower()} · drafted by {d.drafted_by}"
-            + (f" · decided by {d.decided_by}" if d.decided_by else "")
-            + (" · edited by officer" if d.edited_by_officer else "")
+            f"{case['elapsed_s']} s · provider {payload['provider']} · drafted by {payload['drafted_by']} · "
+            + " ".join(payload["labels"])
         )
+        for key, label in SECTION_LABELS.items():
+            st.text(f"{label}: {payload['narrative'].get(key, '')}")
+        st.caption(f"Cited: {', '.join(payload['cited_txn_ids'])}")
 
-        pending = d.status == "pending_officer_approval"
-        edited = sections_editor(d, editable=is_officer and pending)
-        st.caption("Cited transactions: " + (", ".join(d.cited_txn_ids) or "none"))
+        def act(call, *args) -> None:
+            try:
+                call(*args)
+                st.rerun()
+            except ApiError as exc:
+                st.error(f"{exc.status}: {exc.detail}")
 
-        if pending and not is_officer:
-            st.info("Waiting for a Compliance Officer to approve, edit or reject this draft.")
-        elif pending:
-            comment = st.text_input("Comment for the audit trail (optional)", key=f"{d.draft_id}-comment")
-            c1, c2, c3 = st.columns(3)
-            if c1.button("Approve", type="primary", disabled=not d.grounded, width="stretch"):
-                call(api.decide, case.case_id, "approve", comment=comment, ok="SAR approved.")
-            if c2.button("Save edits & approve", width="stretch"):
-                call(api.decide, case.case_id, "edit", sections=edited, comment=comment, ok="Edits saved and SAR approved.")
-            if c3.button("Reject", width="stretch"):
-                call(api.decide, case.case_id, "reject", comment=comment, ok="SAR rejected.")
-        elif d.status == "approved":
-            if is_officer:
-                if st.button("File SAR", type="primary"):
-                    receipt = call(api.file, case.case_id)
-                    if receipt:
-                        st.session_state[f"receipt-{case.case_id}"] = receipt
-                        flash("SAR marked as filed. Nothing is sent to any regulator.")
-                        st.rerun()
+        if payload["status"] == "pending_officer_approval":
+            if st.toggle("Edit narrative (officer)", key=f"edit-on-{case_id}"):
+                text = st.text_area("Narrative", value=narrative_text(payload), height=220, key=f"text-{case_id}")
+                if st.button("Save edit", key=f"save-{case_id}"):
+                    act(client.edit, case_id, officer_id, text)
+            col_a, col_b = st.columns(2)
+            if col_a.button("Approve", key=f"approve-{case_id}", type="primary"):
+                act(client.approve, case_id, officer_id)
+            if col_b.button("Reject", key=f"reject-{case_id}"):
+                act(client.reject, case_id, officer_id)
+
+        if payload["status"] == "approved":
+            if not case["filed"]:
+                if st.button("Record as filed (internal)", key=f"file-{case_id}"):
+                    act(client.file, case_id, officer_id)
             else:
-                st.info("Approved. Waiting for the Compliance Officer to file it.")
-        elif d.status == "filed":
-            st.success(f"Filed by {md_escape(d.decided_by or 'officer')}.")
-            receipt = st.session_state.get(f"receipt-{case.case_id}")
-            if receipt:
-                st.text_area("Export", receipt.export_text, height=220, disabled=True)
-                st.download_button("Download SAR", receipt.export_text, file_name=f"sar_{receipt.draft_id}.txt")
+                st.info(f"Filed internally by {case['filed_by']}. Nothing was sent to a regulator.")
+            try:
+                st.download_button(
+                    "Export approved SAR",
+                    data=client.export(case_id, officer_id),
+                    file_name=f"sar_{case_id}.txt",
+                    key=f"export-{case_id}",
+                )
+            except ApiError:
+                pass  # no officer identity yet
 
-# --------------------------------------------------------------------------- audit
-if view == "Audit trail":
-    events = call(api.audit, case.case_id) or []
-    hide_views = st.checkbox("Hide page views", value=True)
-    rows = [
-        {
-            "When": e.ts,
-            "Who": e.actor,
-            "Role": theme.ROLE_LABEL.get(e.role, e.role),
-            "Action": theme.ACTION_LABEL.get(e.action, theme.nice(e.action)),
-            "Details": e.detail,
+        if officer_id and st.button("Erase case data", key=f"erase-{case_id}"):
+            act(client.erase, case_id, officer_id)
+
+        with st.expander("Audit trail"):
+            try:
+                events = client.audit(case_id, officer_id or payload["drafted_by"], "officer" if officer_id else "analyst")
+            except (ApiError, httpx.HTTPError) as exc:
+                st.caption(f"Audit trail unavailable: {exc.detail if isinstance(exc, ApiError) else type(exc).__name__}")
+                events = []
+            if events:
+                st.dataframe(
+                    pd.DataFrame(
+                        [
+                            {
+                                "Time (UTC)": e["timestamp"],
+                                "Action": theme.nice(e["action"].replace(".", "_")),
+                                "Actor": e["actor_id"],
+                                "Status": theme.nice(e["status"]),
+                            }
+                            for e in events
+                        ]
+                    ),
+                    width="stretch",
+                    hide_index=True,
+                )
+            else:
+                st.caption("No audit events recorded.")
+
+        with st.expander("Draft JSON (AI label and HITL flag)"):
+            st.json(payload)
+
+
+def main() -> None:
+    st.set_page_config(page_title="AML/KYC Investigation Assistant", layout="wide")
+    theme.inject()
+    st.title("AML/KYC Investigation Assistant")
+    st.caption("Synthetic data only. Drafts require Compliance Officer approval before export.")
+
+    client = get_client()
+    with st.sidebar:
+        theme.brand()
+        st.header("Identity")
+        analyst_id = st.text_input("Analyst ID", value="analyst-1")
+        officer_id = st.text_input("Compliance Officer ID", value="")
+        st.caption("Officer actions are accepted only for IDs in COMPLIANCE_OFFICERS on the API.")
+
+    try:
+        findings = client.findings(analyst_id)
+        screening = client.screening(analyst_id)
+        transactions = client.transactions(analyst_id)
+    except (ApiError, httpx.HTTPError) as exc:
+        detail = exc.detail if isinstance(exc, ApiError) else type(exc).__name__
+        st.error(f"API unavailable: {detail}")
+        st.stop()
+
+    tab_findings, tab_screening, tab_sar, tab_kyc = st.tabs(
+        ["Findings", "Sanctions screening", "SAR drafts", "Customer onboarding (KYC)"]
+    )
+
+    with tab_findings:
+        st.subheader("Detected typologies")
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Flagged accounts", len({f["account_id"] for f in findings}))
+        m2.metric("Typology findings", len(findings))
+        m3.metric("High severity", sum(1 for f in findings if f["severity"] == "high"))
+        m4.metric("Sanctions / PEP hits", len(screening))
+        if findings:
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "Account": f["account_id"],
+                            "Typology": theme.nice(f["typology"]),
+                            "Severity": theme.nice(f["severity"]),
+                            "Transactions": ", ".join(f["txn_ids"]),
+                            "First seen": f.get("first_timestamp", ""),
+                            "Last seen": f.get("last_timestamp", ""),
+                            "Summary": f["summary"],
+                        }
+                        for f in findings
+                    ]
+                ),
+                width="stretch",
+                hide_index=True,
+            )
+        else:
+            st.info("No typologies detected.")
+        st.subheader("Transactions (masked)")
+        st.dataframe(pd.DataFrame(transactions), width="stretch", hide_index=True)
+
+    with tab_screening:
+        st.subheader("Counterparty screening hits")
+        if screening:
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "Account": h["account_id"],
+                            "Transaction": h["txn_id"],
+                            "Counterparty": h["counterparty"],
+                            "List entry": h["entity_name"],
+                            "Score": round(h["score"], 3),
+                            "Match": theme.nice(h["match_type"]),
+                        }
+                        for h in screening
+                    ]
+                ),
+                width="stretch",
+                hide_index=True,
+            )
+        else:
+            st.info("No sanctions or PEP hits at the configured threshold.")
+
+    with tab_sar:
+        accounts = sorted({f["account_id"] for f in findings})
+        if not accounts:
+            st.info("No flagged accounts, so there is nothing to draft.")
+        else:
+            account = st.selectbox("Flagged account", accounts)
+            if st.button("Investigate and draft SAR", type="primary"):
+                try:
+                    with st.spinner("Running the three-agent pipeline..."):
+                        case = client.create_case(account, analyst_id)
+                    st.success(f"Case {case['case_id']} drafted via {case['payload']['provider']}. Awaiting approval.")
+                except ApiError as exc:
+                    st.error(f"Draft rejected ({exc.status}): {exc.detail}")
+                except httpx.HTTPError as exc:  # provider failure or timeout; do not echo details
+                    st.error(f"Draft failed: {type(exc).__name__}")
+
+            viewer, role = (officer_id, "officer") if officer_id else (analyst_id, "analyst")
+            try:
+                cases = client.list_cases(viewer, role)
+            except (ApiError, httpx.HTTPError):
+                cases = []
+            for case in cases[::-1]:
+                render_case(case, client, officer_id)
+
+    with tab_kyc:
+        render_onboarding(client, analyst_id, officer_id)
+
+
+def render_onboarding(client: ApiClient, analyst_id: str, officer_id: str) -> None:
+    st.subheader("Customer onboarding screening")
+    st.caption(
+        "Synthetic data only. Name, address, photo and document are screened separately. "
+        "A match is an alert for a human reviewer, not a finding of fact. No ID numbers are collected."
+    )
+    with st.form("kyc-form"):
+        c1, c2 = st.columns(2)
+        full_name = c1.text_input("Full name")
+        mobile = c2.text_input("Mobile number (stored masked)")
+        address = c1.text_input("Address")
+        country = c2.text_input("Country code (two letters)", max_chars=2)
+        document_type = c1.selectbox("Document type", DOCUMENT_TYPES)
+        issuing_country = c2.text_input("Document issuing country (two letters)", max_chars=2)
+        document_expiry = c1.text_input("Document expiry (YYYY-MM-DD)")
+        kyc_status = c2.selectbox("KYC status", KYC_STATUSES)
+        photo_file = st.file_uploader("Customer photo (PNG or JPEG, max 2 MB, synthetic only)", type=["png", "jpg", "jpeg"])
+        submitted = st.form_submit_button("Screen customer", type="primary")
+
+    if submitted:
+        fields = {
+            "full_name": full_name, "mobile": mobile, "address": address, "country": country,
+            "document_type": document_type, "issuing_country": issuing_country,
+            "document_expiry": document_expiry, "kyc_status": kyc_status,
         }
-        for e in events
-        if not (hide_views and e.action == "view_case")
-    ]
-    if rows:
-        st.dataframe(
-            pd.DataFrame(rows),
-            hide_index=True,
-            width="stretch",
-            column_config={"When": st.column_config.DatetimeColumn(format="D MMM YYYY, HH:mm:ss")},
-        )
+        photo = (photo_file.name, photo_file.getvalue(), photo_file.type) if photo_file else None
+        try:
+            with st.spinner("Screening..."):
+                st.session_state.kyc_last = client.onboarding_screen(analyst_id, fields, photo)
+        except ApiError as exc:
+            st.error(f"Screening rejected ({exc.status}): {exc.detail}")
+        except httpx.HTTPError as exc:
+            st.error(f"Screening failed: {type(exc).__name__}")
+
+    record = st.session_state.get("kyc_last")
+    if not record:
+        return
+    result = record["result"]
+    if result["alert"]:
+        st.warning("Alert: at least one attribute matched. A human reviewer must decide.")
     else:
-        st.info("No actions recorded yet.")
+        st.success("No alert from name, address or photo screening. Review is still required before sign-off.")
+    for note in result["notes"]:
+        st.info(note)
+
+    cols = st.columns(len(result["attributes"]))
+    for col, attr in zip(cols, result["attributes"]):
+        with col.container(border=True):
+            st.markdown(f"**{ATTRIBUTE_LABELS.get(attr['attribute'], attr['attribute'])}**")
+            st.caption(f"status: {attr['status']} · triggers alert: {attr['triggers_alert']}")
+            for m in attr["matches"]:
+                st.text(f"{m['list_name']} ({m['entity_id']})")
+                st.text(f"matched on: {m.get('matched_text', '')} · score {m['score']} · {m.get('match_type', '')}")
+            if attr["note"]:
+                st.text(attr["note"])
+
+    with st.expander("Customer record (masked)"):
+        st.json(record["customer"])
+
+    kyc_id = record["id"]
+    if record["decision"]:
+        st.info(f"Decision: {record['decision']['decision']} by {record['decision']['by']}")
+    elif officer_id and result["alert"]:
+        col_a, col_b = st.columns(2)
+        if col_a.button("Clear (officer)", key=f"kyc-clear-{kyc_id}"):
+            st.session_state.kyc_last = _decide(client, kyc_id, officer_id, "clear")
+            st.rerun()
+        if col_b.button("Escalate (officer)", key=f"kyc-escalate-{kyc_id}"):
+            st.session_state.kyc_last = _decide(client, kyc_id, officer_id, "escalate")
+            st.rerun()
+    if officer_id and st.button("Erase onboarding record and photo", key=f"kyc-erase-{kyc_id}"):
+        try:
+            client.onboarding_erase(kyc_id, officer_id)
+            st.session_state.pop("kyc_last", None)
+            st.rerun()
+        except ApiError as exc:
+            st.error(f"{exc.status}: {exc.detail}")
+
+
+def _decide(client: ApiClient, kyc_id: str, officer_id: str, decision: str) -> dict:
+    try:
+        return client.onboarding_decide(kyc_id, officer_id, decision)
+    except ApiError as exc:
+        st.error(f"{exc.status}: {exc.detail}")
+        return st.session_state.kyc_last
+
+
+main()  # Streamlit executes this file as a script on every interaction
