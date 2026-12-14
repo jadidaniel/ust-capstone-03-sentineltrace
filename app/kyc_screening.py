@@ -6,6 +6,23 @@ never requested, stored or shown, so the document check uses type, issuing count
 and it is a supporting signal, not an alert on its own.
 
 Every result is an alert for a human reviewer. Nothing here accepts or rejects a customer.
+
+Intake validation (``validate_intake``) checks every field and reports all failures at once as one
+``KycInputError`` whose ``fields`` maps form field name to a plain reason. Reasons never echo the value.
+
+- Name: Unicode letters (NFKC normalised) plus space, dot, apostrophe and hyphen; 2-100 characters; no digits,
+  no doubled punctuation, no character repeated 4 or more times. Casing is kept.
+- ID-number refusal: ``reject_id_numbers`` refuses name or address text that holds something shaped like a
+  card number (Luhn), Aadhaar (Verhoeff), IBAN (mod-97), SSN, Indian PAN or passport number, reusing the
+  guardrail detectors; a bare run of 9+ digits in a name is refused too. The value is never processed further.
+- Mobile: E.164 (``+``, country code, 8-15 digits), consistent with the country for IN, GB and US; it is
+  masked straight away and the raw number is dropped.
+- Country and issuing country: ISO 3166-1 alpha-2 (``app.countries``).
+- Document: ``DOC_RULES`` per document type (expiry and issuing country). PAN and Aadhaar appear as document
+  *types* only. A past expiry on a document whose expiry is optional turns ``verified`` into ``expired`` with
+  a note. ``id_verification`` records the analyst's attestation of an out-of-band check, never a number.
+- Photo (customer uploads only): PNG or JPEG, at least 200x200, aspect at most 2:1, not blank, not too dark
+  or bright, not blurred; re-encoded without metadata. Watchlist reference photos are not quality-checked.
 """
 
 from __future__ import annotations
@@ -14,31 +31,71 @@ import csv
 import io
 import os
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageFilter, ImageStat, UnidentifiedImageError
 
 from app.aml_engine import DATA_DIR, resolve_threshold, similarity
+from app.countries import is_country
+from app.guardrails.middleware import _normalize_for_scan, _scrub_card_gov
 
 WATCHLIST_CSV = DATA_DIR / "watchlist_profiles.csv"
 ADDRESS_THRESHOLD_DEFAULT = 0.85
 MAX_PHOTO_BYTES = 2 * 1024 * 1024
 MAX_PHOTO_SIDE = 4000
-DOCUMENT_TYPES = ("national_id", "passport", "driving_licence", "utility_bill", "other")
-KYC_STATUSES = ("verified", "pending", "expired")
+MIN_PHOTO_SIDE = 200
+MAX_PHOTO_ASPECT = 2.0
+PHOTO_MIN_STDDEV = 12.0  # greyscale standard deviation below this is blank or flat
+PHOTO_MEAN_RANGE = (20.0, 235.0)  # greyscale mean outside this is too dark or too bright
+PHOTO_MIN_EDGE_VAR = 20.0  # variance of the FIND_EDGES response (at most 512 px side) below this is blurred
+PHOTO_ANALYSIS_SIDE = 512
+DOCUMENT_TYPES = (
+    "national_id", "passport", "driving_licence", "pan_card", "aadhaar_card", "utility_bill", "other",
+)
+KYC_STATUSES = ("pending", "verified", "expired")
+ID_VERIFICATION = ("not_checked", "verified_out_of_band", "failed")
+# expiry: none | required_future | recent_3m (document_expiry is the bill date) | optional
+# issuing_country: a fixed code | required | optional
+DOC_RULES: dict[str, dict[str, str]] = {
+    "national_id": {"expiry": "optional", "issuing_country": "optional"},
+    "passport": {"expiry": "required_future", "issuing_country": "required"},
+    "driving_licence": {"expiry": "required_future", "issuing_country": "required"},
+    "pan_card": {"expiry": "none", "issuing_country": "IN"},
+    "aadhaar_card": {"expiry": "none", "issuing_country": "IN"},
+    "utility_bill": {"expiry": "recent_3m", "issuing_country": "optional"},
+    "other": {"expiry": "optional", "issuing_country": "optional"},
+}
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 JPEG_MAGIC = b"\xff\xd8\xff"
-NAME_RE = re.compile(r"^[A-Za-z][A-Za-z .'-]{0,99}$")
-COUNTRY_RE = re.compile(r"^[A-Z]{2}$")
+NAME_PUNCT = " .'-"
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-MOBILE_RE = re.compile(r"^\+?[0-9][0-9 ()-]{6,18}$")
+E164_RE = re.compile(r"^\+[1-9]\d{7,14}$")
+MOBILE_SEPARATORS_RE = re.compile(r"[ \-]")
+MOBILE_RULES: dict[str, tuple[re.Pattern[str], str]] = {
+    "IN": (re.compile(r"^\+91[6-9]\d{9}$"), "mobile must be an Indian mobile number: +91 then 10 digits starting 6 to 9"),
+    "GB": (re.compile(r"^\+447\d{9}$"), "mobile must be a UK mobile number: +44 then 10 digits starting 7"),
+    "US": (re.compile(r"^\+1[2-9]\d{9}$"), "mobile must be a US number: +1 then 10 digits"),
+}
+BARE_DIGITS_RE = re.compile(r"\d{9,}")
+REPEAT4_RE = re.compile(r"(.)\1{3,}")
+ID_NUMBER_REASON = "{field} looks like it contains an ID number; ID numbers are not collected"
 
 
 class KycInputError(ValueError):
-    """Invalid onboarding input. The message names the field, never the value."""
+    """Invalid onboarding input. ``fields`` maps form field name to a reason; neither ever echoes the value."""
+
+    def __init__(self, fields: dict[str, str] | str) -> None:
+        if isinstance(fields, str):
+            fields = {"input": fields}
+        self.fields: dict[str, str] = dict(fields)
+        super().__init__("; ".join(self.fields.values()))
+
+    def as_detail(self) -> list[dict[str, str]]:
+        return [{"field": f, "reason": r} for f, r in self.fields.items()]
 
 
 @dataclass(frozen=True)
@@ -65,6 +122,8 @@ class CustomerIntake:
     issuing_country: str
     document_expiry: str
     kyc_status: str
+    id_verification: str = "not_checked"
+    notes: tuple[str, ...] = ()  # validation notes for the reviewer, e.g. a status changed to expired
 
 
 @dataclass
@@ -119,92 +178,263 @@ def load_watchlist(path: str | Path = WATCHLIST_CSV) -> list[WatchEntry]:
 
 
 # ------------------------------------------------------------------ intake validation
+FIELD_ORDER = (
+    "full_name", "mobile", "address", "country", "document_type", "issuing_country", "document_expiry",
+    "kyc_status", "id_verification",
+)
+
+
+def _fail(field_name: str, reason: str) -> KycInputError:
+    return KycInputError({field_name: reason})
+
+
 def _clean(value: Any, limit: int = 200, field: str = "value") -> str:
-    """Collapse whitespace. Over-long input is refused, never silently cut short."""
-    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    """NFKC normalise, drop zero-width characters, collapse whitespace. Over-long input is refused, never cut."""
+    text = re.sub(r"\s+", " ", _normalize_for_scan(str(value or ""))).strip()
     if len(text) > limit:
-        raise KycInputError(f"{field} is longer than {limit} characters")
+        raise _fail(field, f"{field} is longer than {limit} characters")
     return text
 
 
+def contains_id_number(text: str, *, bare_digits: bool = False) -> bool:
+    """True when ``text`` holds something shaped like a government ID, card or bank account number.
+
+    Reuses the guardrail detectors (card with Luhn, Aadhaar with Verhoeff, IBAN with mod-97, SSN, Indian PAN,
+    passport). The text is upper-cased first so a lower-case PAN is caught too. Only a yes/no leaves here.
+    """
+    normalised = _normalize_for_scan(text)
+    if _scrub_card_gov(normalised.upper())[1]:
+        return True
+    return bare_digits and bool(BARE_DIGITS_RE.search(re.sub(r"[ .\-]", "", normalised)))
+
+
+def reject_id_numbers(field: str, text: str, *, bare_digits: bool = False) -> None:
+    """Refuse free text that contains an ID number. The error names the field and never echoes the value."""
+    if text and contains_id_number(text, bare_digits=bare_digits):
+        raise _fail(field, ID_NUMBER_REASON.format(field=field))
+
+
+def _is_name_letter(ch: str) -> bool:
+    return unicodedata.category(ch)[0] in "LM"  # letters, plus combining marks used by Indic and other scripts
+
+
+def validate_name(value: Any) -> str:
+    name = _clean(value, 100, "full_name")
+    if not name:
+        raise _fail("full_name", "full_name is required")
+    reject_id_numbers("full_name", name, bare_digits=True)
+    if any(ch.isdigit() for ch in name):
+        raise _fail("full_name", "full_name must not contain digits")
+    if any(not (_is_name_letter(ch) or ch in NAME_PUNCT) for ch in name):
+        raise _fail("full_name", "full_name may contain only letters, spaces, dots, apostrophes and hyphens")
+    if unicodedata.category(name[0])[0] != "L":
+        raise _fail("full_name", "full_name must start with a letter")
+    if len(name) < 2:
+        raise _fail("full_name", "full_name must be at least 2 characters")
+    if re.search(r"([.'\-])\1", name):
+        raise _fail("full_name", "full_name must not repeat punctuation")
+    if REPEAT4_RE.search(name.casefold()):
+        raise _fail("full_name", "full_name must not repeat a character 4 or more times")
+    return name
+
+
+def validate_address(value: Any) -> str:
+    address = _clean(value, 200, "address")
+    reject_id_numbers("address", address)
+    return address
+
+
+def validate_country(value: Any, field: str) -> str:
+    code = _clean(value, 10, field).upper()
+    if code and not is_country(code):
+        raise _fail(field, f"{field} must be an ISO 3166-1 alpha-2 country code")
+    return code
+
+
 def mask_mobile(raw: str) -> str:
-    """Keep only the last four digits: ``+91 98765 43210`` -> ``+**********3210``."""
+    """Keep only the last four digits: ``+91 98765 43210`` -> ``+********3210``."""
     digits = re.sub(r"\D", "", raw)
     prefix = "+" if raw.strip().startswith("+") else ""
     return f"{prefix}{'*' * max(len(digits) - 4, 0)}{digits[-4:]}"
 
 
-def validate_intake(form: dict[str, Any], today: date | None = None) -> CustomerIntake:
-    name = _clean(form.get("full_name"), 100, "full_name")
-    if not NAME_RE.match(name):
-        raise KycInputError("full_name must be 1-100 letters, spaces, dots, apostrophes or hyphens")
+def validate_mobile(value: Any, country: str) -> str:
+    """Return the masked mobile. E.164, checked against the country for IN, GB and US. The raw value is dropped."""
+    text = _clean(value, 20, "mobile")
+    if not text:
+        return ""
+    compact = MOBILE_SEPARATORS_RE.sub("", text)
+    if not E164_RE.match(compact):
+        raise _fail("mobile", "mobile must be in E.164 format: + then the country code and number, 8 to 15 digits")
+    rule = MOBILE_RULES.get(country)
+    if rule and not rule[0].match(compact):
+        raise _fail("mobile", rule[1])
+    return mask_mobile(compact)
 
-    mobile_raw = _clean(form.get("mobile"), 20, "mobile")
-    if mobile_raw:
-        if not MOBILE_RE.match(mobile_raw) or not 8 <= len(re.sub(r"\D", "", mobile_raw)) <= 15:
-            raise KycInputError("mobile must be 8-15 digits, optionally starting with +")
-    mobile_masked = mask_mobile(mobile_raw) if mobile_raw else ""
 
-    country = _clean(form.get("country"), 2, "country").upper()
-    if country and not COUNTRY_RE.match(country):
-        raise KycInputError("country must be a two-letter code")
-    issuing = _clean(form.get("issuing_country"), 2, "issuing_country").upper()
-    if issuing and not COUNTRY_RE.match(issuing):
-        raise KycInputError("issuing_country must be a two-letter code")
+def _choice(value: Any, field: str, allowed: tuple[str, ...], default: str) -> str:
+    text = _clean(value, 30, field) or default
+    if text not in allowed:
+        raise _fail(field, f"{field} is not an allowed value")
+    return text
 
-    doc_type = _clean(form.get("document_type"), 30, "document_type") or "other"
-    if doc_type not in DOCUMENT_TYPES:
-        raise KycInputError("document_type is not an allowed value")
-    kyc_status = _clean(form.get("kyc_status"), 20, "kyc_status") or "pending"
-    if kyc_status not in KYC_STATUSES:
-        raise KycInputError("kyc_status is not an allowed value")
 
-    expiry = _clean(form.get("document_expiry"), 10, "document_expiry")
-    if expiry:
-        if not DATE_RE.match(expiry):
-            raise KycInputError("document_expiry must be YYYY-MM-DD")
+def _parse_date(text: str) -> date:
+    if not DATE_RE.match(text):
+        raise _fail("document_expiry", "document_expiry must be YYYY-MM-DD")
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise _fail("document_expiry", "document_expiry is not a real date") from None
+
+
+def _months_before(day: date, months: int) -> date:
+    month_index = day.year * 12 + day.month - 1 - months
+    year, month = divmod(month_index, 12)
+    month += 1
+    for d in (day.day, 30, 29, 28):  # clamp to the end of a shorter month
         try:
-            date.fromisoformat(expiry)
+            return date(year, month, d)
         except ValueError:
-            raise KycInputError("document_expiry is not a real date")
+            continue
+    raise AssertionError("unreachable")
+
+
+def validate_intake(form: dict[str, Any], today: date | None = None) -> CustomerIntake:
+    """Validate every field; raise one ``KycInputError`` listing all failing fields, or return the intake."""
+    today = today or date.today()
+    errors: dict[str, str] = {}
+
+    def run(check: Callable[[], Any], default: Any = "") -> Any:
+        try:
+            return check()
+        except KycInputError as exc:
+            errors.update(exc.fields)
+            return default
+
+    name = run(lambda: validate_name(form.get("full_name")))
+    address = run(lambda: validate_address(form.get("address")))
+    country = run(lambda: validate_country(form.get("country"), "country"))
+    mobile_masked = run(lambda: validate_mobile(form.get("mobile"), country))
+    doc_type = run(lambda: _choice(form.get("document_type"), "document_type", DOCUMENT_TYPES, "other"), None)
+    kyc_status = run(lambda: _choice(form.get("kyc_status"), "kyc_status", KYC_STATUSES, "pending"), None)
+    id_verification = run(
+        lambda: _choice(form.get("id_verification"), "id_verification", ID_VERIFICATION, "not_checked"), None
+    )
+    issuing = run(lambda: validate_country(form.get("issuing_country"), "issuing_country"), None)
+    expiry = run(lambda: _clean(form.get("document_expiry"), 10, "document_expiry"), None)
+    expiry_date = run(lambda: _parse_date(expiry), None) if expiry else None
+
+    notes: list[str] = []
+    rule = DOC_RULES.get(doc_type or "")
+    if rule and issuing is not None:
+        wanted = rule["issuing_country"]
+        if wanted not in ("required", "optional"):
+            if not issuing:
+                issuing = wanted  # the only possible issuer, e.g. IN for a PAN or Aadhaar card
+            elif issuing != wanted:
+                errors["issuing_country"] = f"issuing_country must be {wanted} for this document type"
+        elif wanted == "required" and not issuing:
+            errors["issuing_country"] = "issuing_country is required for this document type"
+    if rule and "document_expiry" not in errors:
+        mode = rule["expiry"]
+        if mode == "none" and expiry:
+            errors["document_expiry"] = "document_expiry must be empty for this document type; it does not expire"
+        elif mode == "required_future":
+            if not expiry:
+                errors["document_expiry"] = "document_expiry is required for this document type"
+            elif expiry_date <= today:
+                errors["document_expiry"] = "document_expiry must be after today; the document has expired"
+        elif mode == "recent_3m":
+            if not expiry:
+                errors["document_expiry"] = "document_expiry (the bill date) is required for a utility bill"
+            elif expiry_date > today:
+                errors["document_expiry"] = "document_expiry (the bill date) cannot be in the future"
+            elif expiry_date < _months_before(today, 3):
+                errors["document_expiry"] = "document_expiry (the bill date) must be within the last 3 months"
+        elif mode == "optional" and expiry_date is not None and expiry_date < today and kyc_status == "verified":
+            kyc_status = "expired"
+            notes.append("kyc_status changed from verified to expired because the document has expired")
+
+    if errors:
+        ordered = {f: errors[f] for f in FIELD_ORDER if f in errors}
+        ordered.update({f: r for f, r in errors.items() if f not in ordered})
+        raise KycInputError(ordered)
 
     return CustomerIntake(
         full_name=name,
         mobile_masked=mobile_masked,
-        address=_clean(form.get("address"), 200, "address"),
+        address=address,
         country=country,
         document_type=doc_type,
         issuing_country=issuing,
         document_expiry=expiry,
         kyc_status=kyc_status,
+        id_verification=id_verification,
+        notes=tuple(notes),
     )
 
 
-def sanitize_photo(raw: bytes) -> bytes:
-    """Accept only PNG or JPEG under the size limit; return a re-encoded PNG with no metadata."""
+# ------------------------------------------------------------------ photo intake
+def check_photo_quality(img: Image.Image) -> None:
+    """Offline quality checks for a customer photo. Raises ``KycInputError`` on field ``photo``."""
+    width, height = img.size
+    if min(width, height) < MIN_PHOTO_SIDE:
+        raise _fail("photo", f"photo is too small; it must be at least {MIN_PHOTO_SIDE}x{MIN_PHOTO_SIDE} pixels")
+    if max(width, height) / min(width, height) > MAX_PHOTO_ASPECT:
+        raise _fail("photo", "photo aspect ratio must be at most 2:1")
+    grey = img.convert("L")
+    grey.thumbnail((PHOTO_ANALYSIS_SIDE, PHOTO_ANALYSIS_SIDE))
+    stat = ImageStat.Stat(grey)
+    mean, stddev = stat.mean[0], stat.stddev[0]
+    if mean < PHOTO_MEAN_RANGE[0]:
+        raise _fail("photo", "photo is too dark")
+    if mean > PHOTO_MEAN_RANGE[1]:
+        raise _fail("photo", "photo is too bright")
+    if stddev < PHOTO_MIN_STDDEV:
+        raise _fail("photo", "photo is blank or has too little detail")
+    w, h = grey.size
+    edges = grey.filter(ImageFilter.FIND_EDGES).crop((1, 1, w - 1, h - 1))  # drop the filter's border ring
+    if ImageStat.Stat(edges).var[0] < PHOTO_MIN_EDGE_VAR:
+        raise _fail("photo", "photo is too blurred")
+
+
+def sanitize_photo(raw: bytes, *, check_quality: bool = True) -> bytes:
+    """Accept only PNG or JPEG under the size limit; return a re-encoded PNG with no metadata.
+
+    ``check_quality`` runs the offline quality checks; it is meant for customer uploads. Watchlist reference
+    photos are flat placeholders and are never passed through this function with quality checks on.
+    """
     if not raw:
-        raise KycInputError("photo is empty")
+        raise _fail("photo", "photo is empty")
     if len(raw) > MAX_PHOTO_BYTES:
-        raise KycInputError("photo is larger than 2 MB")
+        raise _fail("photo", "photo is larger than 2 MB")
     if not (raw.startswith(PNG_MAGIC) or raw.startswith(JPEG_MAGIC)):
-        raise KycInputError("photo must be a PNG or JPEG image")
+        raise _fail("photo", "photo must be a PNG or JPEG image")
     try:
         with Image.open(io.BytesIO(raw)) as img:
             img.verify()
         with Image.open(io.BytesIO(raw)) as img:
             if max(img.size) > MAX_PHOTO_SIDE:
-                raise KycInputError("photo dimensions are too large")
+                raise _fail("photo", "photo dimensions are too large")
             clean = img.convert("RGB")
-    except (UnidentifiedImageError, OSError, SyntaxError):
-        raise KycInputError("photo could not be decoded")
+    except (UnidentifiedImageError, OSError, SyntaxError, Image.DecompressionBombError):
+        raise _fail("photo", "photo could not be decoded") from None
+    if check_quality:
+        check_photo_quality(clean)
     out = io.BytesIO()
     clean.save(out, format="PNG")  # re-encode: drops EXIF, comments and any trailing data
     return out.getvalue()
 
 
 # ------------------------------------------------------------------ attribute screening
+def _fold(text: str) -> str:
+    """Comparison key: NFKC, casefolded, whitespace collapsed. Works for any script."""
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
 def _normalise_address(text: str) -> str:
-    return " ".join(re.sub(r"[^a-z0-9]+", " ", text.casefold()).split())
+    return " ".join(re.sub(r"[\W_]+", " ", _fold(text)).split())  # keeps letters of any script and digits
 
 
 def _address_score(a: str, b: str) -> float:
@@ -222,13 +452,13 @@ def screen_name(
     threshold: float | None = None,
 ) -> AttributeResult:
     threshold = resolve_threshold(threshold)
-    key = " ".join(full_name.casefold().split())
+    key = _fold(full_name)
     matches = []
     for entry in entries:
         candidates = [("primary", entry.primary_name)] + [("alias", a) for a in entry.aliases]
         best_on, best_text, best = "", "", 0.0
         for kind, text in candidates:
-            score = similarity(key, " ".join(text.casefold().split()))
+            score = similarity(key, _fold(text))
             if score > best:
                 best_on, best_text, best = kind, text, score
         if best >= threshold:
@@ -318,7 +548,7 @@ def screen_profile(
         screen_image(image),
         screen_document(intake, entries, today),
     ]
-    notes = []
+    notes = list(intake.notes)  # e.g. a kyc_status changed to expired at validation
     # Alias detection: one list entity reached through two different attributes.
     by_entity: dict[str, set[str]] = {}
     for r in results:

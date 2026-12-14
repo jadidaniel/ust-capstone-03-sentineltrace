@@ -9,23 +9,32 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from PIL import Image, PngImagePlugin
+from PIL import Image, ImageDraw, ImageFilter, PngImagePlugin
 
 from app.agents import InvestigationPipeline
 from app.api import create_app, issue_token
 from app.audit import configure_tracing, reset_tracing
 from app.aml_engine import DATA_DIR
-from app.guardrails.middleware import GatewayState
+from app.countries import COUNTRY_CODES, countries_by_name
+from app.guardrails.middleware import GatewayState, aadhaar_ok, iban_ok, luhn_ok
 from app.kyc_image import MATCH_CONFIDENCE, build_content, parse_answer, screen_face
 from app.kyc_screening import (
+    DOC_RULES,
+    DOCUMENT_TYPES,
+    ID_NUMBER_REASON,
     KycInputError,
+    WatchEntry,
+    _months_before,
     load_watchlist,
     mask_mobile,
+    reject_id_numbers,
     sanitize_photo,
     screen_address,
     screen_name,
     screen_profile,
     validate_intake,
+    validate_mobile,
+    validate_name,
 )
 from app.llm_router import _ollama_message
 
@@ -40,9 +49,9 @@ def form(**overrides):
         "full_name": "Priya Sample",
         "mobile": "+91 98765 43210",
         "address": "1 Test Street, Nowhere",
-        "country": "XX",
+        "country": "IN",
         "document_type": "passport",
-        "issuing_country": "XX",
+        "issuing_country": "IN",
         "document_expiry": "2030-01-01",
         "kyc_status": "verified",
     }
@@ -53,6 +62,25 @@ def form(**overrides):
 def png_bytes(size=(64, 64), colour=(200, 40, 40), pnginfo=None) -> bytes:
     out = io.BytesIO()
     Image.new("RGB", size, colour).save(out, format="PNG", pnginfo=pnginfo)
+    return out.getvalue()
+
+
+def textured_image(size=(256, 256), blur=0):
+    """A synthetic face-like test card: gradient, shapes and noise. Passes the photo quality checks."""
+    w, h = size
+    base = Image.linear_gradient("L").resize(size).convert("RGB")
+    draw = ImageDraw.Draw(base)
+    draw.ellipse((w * 0.25, h * 0.15, w * 0.75, h * 0.85), fill=(190, 150, 120))
+    draw.ellipse((w * 0.35, h * 0.35, w * 0.45, h * 0.42), fill=(30, 30, 30))
+    draw.ellipse((w * 0.55, h * 0.35, w * 0.65, h * 0.42), fill=(30, 30, 30))
+    draw.rectangle((w * 0.4, h * 0.65, w * 0.6, h * 0.7), fill=(120, 40, 40))
+    img = Image.blend(base, Image.effect_noise(size, 40).convert("RGB"), 0.25)
+    return img.filter(ImageFilter.GaussianBlur(blur)) if blur else img
+
+
+def photo_bytes(size=(256, 256), fmt="PNG", pnginfo=None, blur=0) -> bytes:
+    out = io.BytesIO()
+    textured_image(size, blur).save(out, format=fmt, **({"pnginfo": pnginfo} if pnginfo else {}))
     return out.getvalue()
 
 
@@ -126,7 +154,9 @@ def test_missing_address_is_not_screened():
 
 # ------------------------------------------------------------------ each attribute independently
 def test_document_never_triggers_an_alert_on_its_own():
-    intake = validate_intake(form(issuing_country="ZZ", document_expiry="2020-01-01"), TODAY)
+    intake = validate_intake(
+        form(document_type="national_id", issuing_country="DE", document_expiry="2020-01-01"), TODAY
+    )
     result = screen_profile(intake, ENTRIES, today=TODAY)
     assert result.alert is False
     doc = next(a for a in result.attributes if a.attribute == "document")
@@ -199,14 +229,12 @@ def test_bad_intake_names_the_field_without_echoing_the_value(bad, field):
 def test_png_is_accepted_and_reencoded_without_metadata():
     info = PngImagePlugin.PngInfo()
     info.add_text("Comment", "secret location 51.5N")
-    clean = sanitize_photo(png_bytes(pnginfo=info))
+    clean = sanitize_photo(photo_bytes(pnginfo=info))
     assert clean.startswith(b"\x89PNG") and b"secret location" not in clean
 
 
 def test_jpeg_is_accepted():
-    out = io.BytesIO()
-    Image.new("RGB", (32, 32), (1, 2, 3)).save(out, format="JPEG")
-    assert sanitize_photo(out.getvalue()).startswith(b"\x89PNG")
+    assert sanitize_photo(photo_bytes(fmt="JPEG")).startswith(b"\x89PNG")
 
 
 @pytest.mark.parametrize(
@@ -225,7 +253,7 @@ def test_bad_photos_are_refused(raw, message):
 
 def test_truncated_png_is_refused():
     with pytest.raises(KycInputError):
-        sanitize_photo(png_bytes()[:40])
+        sanitize_photo(photo_bytes()[:40])
 
 
 # ------------------------------------------------------------------ image path (phase 2, offline)
@@ -268,7 +296,7 @@ def test_parse_answer_is_strict(text, status):
 
 
 def test_screen_face_match_raises_alert_and_sends_no_personal_data():
-    photo = png_bytes(colour=(10, 200, 10))
+    photo = photo_bytes()
     router = VisionRouter(json.dumps({"entity_id": "WL-002", "confidence": 0.93, "reason": "similar"}))
     result = screen_face(photo, ENTRIES, reference_photos(), router, actor=ANALYST, case_id="kyc-t")
     assert result["triggers_alert"] is True and result["matches"][0]["entity_id"] == "WL-002"
@@ -281,13 +309,13 @@ def test_screen_face_match_raises_alert_and_sends_no_personal_data():
 
 def test_screen_face_unreadable_answer_is_inconclusive_not_a_clear():
     router = VisionRouter("not json")
-    result = screen_face(png_bytes(), ENTRIES, reference_photos(), router, actor=ANALYST, case_id="kyc-t")
+    result = screen_face(photo_bytes(), ENTRIES, reference_photos(), router, actor=ANALYST, case_id="kyc-t")
     assert result["triggers_alert"] is False and result["status"] == "inconclusive"
 
 
 def test_screen_face_provider_failure_is_unavailable_not_a_silent_clear():
     router = VisionRouter(error=RuntimeError("proxy down"))
-    result = screen_face(png_bytes(), ENTRIES, reference_photos(), router, actor=ANALYST, case_id="kyc-t")
+    result = screen_face(photo_bytes(), ENTRIES, reference_photos(), router, actor=ANALYST, case_id="kyc-t")
     assert result["status"] == "unavailable" and result["triggers_alert"] is False
     assert "RuntimeError" in result["note"]
 
@@ -367,7 +395,7 @@ def test_bad_photo_is_422(api):
 
 
 def test_valid_photo_is_stored_in_memory_and_image_stays_off_by_default(api):
-    body = screen(api, photo=png_bytes()).json()
+    body = screen(api, photo=photo_bytes()).json()
     assert body["photo_stored"] is True
     image = next(a for a in body["result"]["attributes"] if a["attribute"] == "image")
     assert image["status"] == "not_screened"
@@ -380,7 +408,7 @@ def test_image_screening_runs_only_when_enabled(tmp_path, monkeypatch):
         router=router, officers=frozenset({OFFICER}), guard_state=GatewayState(audit_path=tmp_path / "a.jsonl")
     )
     client = TestClient(create_app(secret=SECRET, officers=frozenset({OFFICER}), pipeline=pipeline))
-    body = screen(client, photo=png_bytes()).json()
+    body = screen(client, photo=photo_bytes()).json()
     image = next(a for a in body["result"]["attributes"] if a["attribute"] == "image")
     assert body["result"]["alert"] is True and image["triggers_alert"] is True
 
@@ -401,7 +429,7 @@ def test_analysts_see_only_their_own_screenings(api):
 
 
 def test_erase_removes_the_record_and_is_officer_only(api):
-    kyc_id = screen(api, photo=png_bytes()).json()["id"]
+    kyc_id = screen(api, photo=photo_bytes()).json()["id"]
     assert api.delete(f"/onboarding/{kyc_id}", headers=auth(ANALYST, "analyst")).status_code == 403
     assert api.delete(f"/onboarding/{kyc_id}", headers=auth(OFFICER, "officer")).json()["status"] == "erased"
     assert api.get(f"/onboarding/{kyc_id}", headers=auth(OFFICER, "officer")).status_code == 404
@@ -422,3 +450,338 @@ def test_audit_spans_carry_ids_and_counts_but_no_personal_data(api):
     assert "Ilse" not in blob and "Pine Crescent" not in blob and "98765" not in blob
     screen_span = next(s for s in spans if s.name == "kyc.screen")
     assert screen_span.attributes["case.id"] == kyc_id and screen_span.attributes["alert"] is True
+
+
+# ------------------------------------------------------------------ synthetic ID-shaped values (built at runtime)
+def synthetic_aadhaar() -> str:
+    """A made-up 11-digit prefix plus the Verhoeff check digit, so the guardrail detector recognises it."""
+    prefix = "".join(str((i * 7 + 3) % 10) for i in range(11))
+    digits = next(prefix + str(d) for d in range(10) if aadhaar_ok(prefix + str(d)))
+    return f"{digits[:4]} {digits[4:8]} {digits[8:]}"
+
+
+def synthetic_card() -> str:
+    card = "4111" + "1111" + "1111" + "1111"  # the well-known test card, assembled from parts
+    assert luhn_ok(card)
+    return card
+
+
+def synthetic_pan() -> str:
+    return "ABCDE" + "1234" + "F"  # PAN-shaped, obviously fake
+
+
+def synthetic_iban() -> str:
+    body = "TEST" + "0" * 6 + "12345678"
+    rearranged = body + "GB00"
+    check = 98 - int("".join(str(int(ch, 36)) for ch in rearranged)) % 97
+    iban = f"GB{check:02d}{body}"
+    assert iban_ok(iban)
+    return iban
+
+
+ID_VALUES = {
+    "aadhaar": synthetic_aadhaar,
+    "card": synthetic_card,
+    "pan": synthetic_pan,
+    "pan_lower": lambda: synthetic_pan().lower(),
+    "iban": synthetic_iban,
+}
+
+
+def assert_not_echoed(value: str, text: str) -> None:
+    compact = value.replace(" ", "")
+    assert value not in text and compact not in text and compact.lower() not in text.lower()
+
+
+# ------------------------------------------------------------------ name rules
+@pytest.mark.parametrize(
+    "name", ["José Ñúñez", "Zoë O'Brien-Smith", "Ilse M. Kantor", "प्रिया शर्मा", "Ørjan Æsir", "李小龍"]
+)
+def test_unicode_names_are_accepted_and_casing_is_kept(name):
+    assert validate_name(name) == name
+
+
+def test_name_is_nfkc_normalised_and_whitespace_collapsed():
+    assert validate_name("  Ｐｒｉｙａ\u200b   Sample ") == "Priya Sample"
+
+
+@pytest.mark.parametrize(
+    "name,reason",
+    [
+        ("", "full_name is required"),
+        ("R2D2", "full_name must not contain digits"),
+        ("A", "full_name must be at least 2 characters"),
+        ("Joooohn Doe", "full_name must not repeat a character 4 or more times"),
+        ("Ann..Lee", "full_name must not repeat punctuation"),
+        ("Ann@Lee", "full_name may contain only letters, spaces, dots, apostrophes and hyphens"),
+        ("-Ann Lee", "full_name must start with a letter"),
+        ("A" + "b" * 50 + " " + "c" * 50, "full_name is longer than 100 characters"),
+    ],
+)
+def test_bad_names_are_refused_with_a_plain_reason(name, reason):
+    with pytest.raises(KycInputError) as info:
+        validate_name(name)
+    assert info.value.fields == {"full_name": reason}
+
+
+def test_screen_name_matches_non_ascii_names_after_normalisation():
+    import unicodedata
+
+    entry = WatchEntry("WL-900", "José Ñúñez", (), (), (), "individual", "sanctioned", "x.png")
+    assert screen_name("JOSÉ  ÑÚÑEZ", [entry]).matches[0]["match_type"] == "exact"
+    decomposed = unicodedata.normalize("NFD", "José Ñúñez")
+    assert screen_name(decomposed, [entry]).matches[0]["score"] == 1.0
+
+
+def test_alias_still_matches_after_name_validation():
+    intake = validate_intake(form(full_name="Ilse M. Kantor"), TODAY)
+    hit = screen_name(intake.full_name, ENTRIES).matches[0]
+    assert hit["entity_id"] == "WL-006" and hit["match_type"] == "alias"
+
+
+# ------------------------------------------------------------------ ID-number refusal
+@pytest.mark.parametrize("kind", sorted(ID_VALUES))
+@pytest.mark.parametrize("field_name", ["full_name", "address"])
+def test_id_numbers_in_name_or_address_are_refused_without_echo(kind, field_name):
+    value = ID_VALUES[kind]()
+    text = f"Priya {value}" if field_name == "full_name" else f"Flat 2, {value}, Testville"
+    with pytest.raises(KycInputError) as info:
+        validate_intake(form(**{field_name: text}), TODAY)
+    assert info.value.fields[field_name] == ID_NUMBER_REASON.format(field=field_name)
+    assert_not_echoed(value, str(info.value))
+    assert_not_echoed(value, repr(info.value.fields))
+
+
+def test_bare_nine_digit_run_in_a_name_is_refused():
+    with pytest.raises(KycInputError) as info:
+        validate_name("Priya " + "".join(str(i) for i in range(1, 10)))
+    assert "ID number" in info.value.fields["full_name"]
+
+
+def test_ordinary_addresses_with_numbers_pass():
+    assert validate_intake(form(address="221B Example Road, Flat 12, PIN 560001"), TODAY).address
+
+
+def test_reject_id_numbers_is_silent_on_clean_text():
+    reject_id_numbers("address", "1 Test Street, Nowhere")
+
+
+# ------------------------------------------------------------------ mobile and country
+@pytest.mark.parametrize(
+    "country,mobile",
+    [
+        ("IN", "+91 98765 43210"),
+        ("GB", "+44 7700 900123"),
+        ("US", "+1 202-555-0143"),
+        ("DE", "+49 1512 3456789"),
+        ("", "+33 6 12 34 56 78"),
+    ],
+)
+def test_valid_mobiles_are_masked(country, mobile):
+    masked = validate_mobile(mobile, country)
+    digits = "".join(c for c in mobile if c.isdigit())
+    assert masked.startswith("+") and masked.endswith(digits[-4:]) and digits not in masked
+
+
+@pytest.mark.parametrize(
+    "country,mobile,reason_part",
+    [
+        ("IN", "98765 43210", "E.164"),
+        ("", "+0 1234 5678", "E.164"),
+        ("", "+1234567", "E.164"),
+        ("IN", "+91 12345 67890", "+91 then 10 digits starting 6 to 9"),
+        ("IN", "+44 7700 900123", "+91"),
+        ("GB", "+44 20 7946 0000", "+44 then 10 digits starting 7"),
+        ("US", "+1 055 555 0143", "+1 then 10 digits"),
+    ],
+)
+def test_bad_or_inconsistent_mobiles_are_refused(country, mobile, reason_part):
+    with pytest.raises(KycInputError) as info:
+        validate_mobile(mobile, country)
+    assert reason_part in info.value.fields["mobile"]
+    assert "".join(c for c in mobile if c.isdigit()) not in str(info.value)
+
+
+def test_country_codes_are_iso_and_case_insensitive():
+    assert len(COUNTRY_CODES) == 249 and {"IN", "GB", "US", "DE"} <= COUNTRY_CODES and "XX" not in COUNTRY_CODES
+    assert validate_intake(form(country="gb", mobile="+44 7700 900123"), TODAY).country == "GB"
+    with pytest.raises(KycInputError) as info:
+        validate_intake(form(country="XX"), TODAY)
+    assert info.value.fields == {"country": "country must be an ISO 3166-1 alpha-2 country code"}
+
+
+def test_country_list_is_sorted_by_name():
+    names = [c["name"] for c in countries_by_name()]
+    assert names[0] == "Afghanistan" and names.index("Åland Islands") < names.index("Albania")
+    assert {"code": "IN", "name": "India"} in countries_by_name()
+
+
+# ------------------------------------------------------------------ document rules
+def doc_error(**overrides):
+    with pytest.raises(KycInputError) as info:
+        validate_intake(form(**overrides), TODAY)
+    return info.value.fields
+
+
+def test_doc_rules_cover_every_document_type():
+    assert set(DOC_RULES) == set(DOCUMENT_TYPES)
+    assert DOC_RULES["pan_card"] == {"expiry": "none", "issuing_country": "IN"}
+    assert DOC_RULES["passport"] == {"expiry": "required_future", "issuing_country": "required"}
+
+
+@pytest.mark.parametrize("doc", ["pan_card", "aadhaar_card"])
+def test_pan_and_aadhaar_cards_have_no_expiry_and_are_issued_in_india(doc):
+    assert "document_expiry" in doc_error(document_type=doc, document_expiry="2030-01-01")
+    assert doc_error(document_type=doc, document_expiry="", issuing_country="GB") == {
+        "issuing_country": "issuing_country must be IN for this document type"
+    }
+    intake = validate_intake(form(document_type=doc, document_expiry="", issuing_country=""), TODAY)
+    assert intake.issuing_country == "IN" and intake.document_expiry == ""
+
+
+@pytest.mark.parametrize("doc", ["passport", "driving_licence"])
+def test_passport_and_licence_need_a_future_expiry_and_an_issuer(doc):
+    assert doc_error(document_type=doc, document_expiry="2026-01-01")["document_expiry"].endswith("has expired")
+    assert doc_error(document_type=doc, document_expiry=TODAY.isoformat())["document_expiry"].endswith("has expired")
+    assert doc_error(document_type=doc, document_expiry="") == {
+        "document_expiry": "document_expiry is required for this document type"
+    }
+    assert doc_error(document_type=doc, issuing_country="") == {
+        "issuing_country": "issuing_country is required for this document type"
+    }
+
+
+def test_utility_bill_must_be_recent():
+    assert "last 3 months" in doc_error(document_type="utility_bill", document_expiry="2026-08-01")["document_expiry"]
+    assert "future" in doc_error(document_type="utility_bill", document_expiry="2026-12-20")["document_expiry"]
+    assert "required" in doc_error(document_type="utility_bill", document_expiry="")["document_expiry"]
+    intake = validate_intake(form(document_type="utility_bill", document_expiry="2026-11-01", issuing_country=""), TODAY)
+    assert intake.document_expiry == "2026-11-01"
+
+
+def test_months_before_clamps_to_month_end():
+    assert _months_before(date(2026, 5, 31), 3) == date(2026, 2, 28)
+    assert _months_before(date(2026, 1, 15), 3) == date(2025, 10, 15)
+
+
+def test_expired_optional_document_turns_verified_into_expired_with_a_note():
+    intake = validate_intake(form(document_type="national_id", document_expiry="2025-06-30"), TODAY)
+    assert intake.kyc_status == "expired" and intake.notes
+    result = screen_profile(intake, ENTRIES, today=TODAY)
+    assert any("changed from verified to expired" in n for n in result.notes)
+    pending = validate_intake(form(document_type="national_id", document_expiry="2025-06-30", kyc_status="pending"), TODAY)
+    assert pending.kyc_status == "pending" and pending.notes == ()
+
+
+def test_id_verification_is_an_attestation_with_fixed_values():
+    assert validate_intake(form(), TODAY).id_verification == "not_checked"
+    assert validate_intake(form(id_verification="verified_out_of_band"), TODAY).id_verification == "verified_out_of_band"
+    assert doc_error(id_verification="yes") == {"id_verification": "id_verification is not an allowed value"}
+
+
+def test_all_field_errors_come_back_at_once_in_form_order():
+    fields = doc_error(
+        full_name="R2D2", mobile="12", country="XX", document_expiry="2020-01-01", id_verification="nope"
+    )
+    assert list(fields) == ["full_name", "mobile", "country", "document_expiry", "id_verification"]
+    assert all("R2D2" not in r and "XX" not in r for r in fields.values())
+
+
+# ------------------------------------------------------------------ photo quality (customer uploads only)
+def test_textured_photo_passes_quality_checks():
+    assert sanitize_photo(photo_bytes()).startswith(b"\x89PNG")
+    assert sanitize_photo(photo_bytes(size=(1200, 900))).startswith(b"\x89PNG")
+
+
+@pytest.mark.parametrize(
+    "raw,reason",
+    [
+        (photo_bytes(size=(150, 150)), "photo is too small; it must be at least 200x200 pixels"),
+        (photo_bytes(size=(500, 200)), "photo aspect ratio must be at most 2:1"),
+        (png_bytes(size=(256, 256), colour=(128, 128, 128)), "photo is blank or has too little detail"),
+        (png_bytes(size=(256, 256), colour=(5, 5, 5)), "photo is too dark"),
+        (png_bytes(size=(256, 256), colour=(250, 250, 250)), "photo is too bright"),
+        (photo_bytes(blur=4), "photo is too blurred"),
+    ],
+)
+def test_poor_quality_photos_are_refused(raw, reason):
+    with pytest.raises(KycInputError) as info:
+        sanitize_photo(raw)
+    assert info.value.fields == {"photo": reason}
+
+
+def test_watchlist_reference_photos_are_not_quality_checked():
+    ref = (DATA_DIR / ENTRIES[0].photo_file).read_bytes()
+    with pytest.raises(KycInputError):
+        sanitize_photo(ref)  # flat placeholder: would fail as a customer upload
+    assert sanitize_photo(ref, check_quality=False).startswith(b"\x89PNG")
+    router = VisionRouter(json.dumps({"entity_id": None, "confidence": 0.1}))
+    result = screen_face(photo_bytes(), ENTRIES, reference_photos(), router, actor=ANALYST, case_id="kyc-t")
+    assert result["status"] == "no_match"
+
+
+# ------------------------------------------------------------------ API: validation detail, meta, audit
+def test_422_lists_every_failing_field_with_reasons_and_no_values(api):
+    response = screen(api, full_name="R2D2 Bad", mobile="12", country="XX", photo=png_bytes())
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert [d["field"] for d in detail] == ["full_name", "mobile", "country", "photo"]
+    assert all(set(d) == {"field", "reason"} for d in detail)
+    assert "R2D2" not in response.text and '"XX"' not in response.text
+
+
+def test_missing_name_is_422_in_the_same_shape(api):
+    response = api.post("/onboarding/screen", data={"mobile": "+91 98765 43210"}, headers=auth(ANALYST, "analyst"))
+    assert response.status_code == 422
+    assert response.json()["detail"] == [{"field": "full_name", "reason": "full_name is required"}]
+
+
+@pytest.mark.parametrize("kind", sorted(ID_VALUES))
+def test_api_refuses_id_numbers_without_echo(api, kind):
+    value = ID_VALUES[kind]()
+    response = screen(api, address=f"Flat 2, {value}, Testville")
+    assert response.status_code == 422
+    assert response.json()["detail"] == [{"field": "address", "reason": ID_NUMBER_REASON.format(field="address")}]
+    assert_not_echoed(value, response.text)
+
+
+def test_id_verification_is_stored_on_the_customer(api):
+    body = screen(api, id_verification="verified_out_of_band").json()
+    assert body["customer"]["id_verification"] == "verified_out_of_band"
+    assert screen(api).json()["customer"]["id_verification"] == "not_checked"
+
+
+def test_onboarding_meta_shape_and_auth(api):
+    assert api.get("/onboarding/meta").status_code == 401
+    for user, role in ((ANALYST, "analyst"), (OFFICER, "officer")):
+        response = api.get("/onboarding/meta", headers=auth(user, role))
+        assert response.status_code == 200
+    body = response.json()
+    assert set(body) == {"countries", "document_types", "doc_rules", "id_verification", "kyc_statuses"}
+    assert body["document_types"] == [
+        "national_id", "passport", "driving_licence", "pan_card", "aadhaar_card", "utility_bill", "other"
+    ]
+    assert body["doc_rules"]["aadhaar_card"] == {"expiry": "none", "issuing_country": "IN"}
+    assert body["doc_rules"]["utility_bill"] == {"expiry": "recent_3m", "issuing_country": "optional"}
+    assert body["doc_rules"]["national_id"] == {"expiry": "optional", "issuing_country": "optional"}
+    assert body["id_verification"] == ["not_checked", "verified_out_of_band", "failed"]
+    assert body["kyc_statuses"] == ["pending", "verified", "expired"]
+    assert len(body["countries"]) == 249 and {"code": "IN", "name": "India"} in body["countries"]
+    names = [c["name"] for c in body["countries"]]
+    assert names == [c["name"] for c in countries_by_name()]
+
+
+def test_rejected_screening_span_carries_field_names_and_counts_only(api):
+    exporter = InMemorySpanExporter()
+    configure_tracing(exporter, simple=True)
+    value = synthetic_pan()
+    try:
+        screen(api, full_name="R2D2", address=f"Flat 2, {value}")
+        spans = [s for s in exporter.get_finished_spans() if s.name == "kyc.rejected"]
+    finally:
+        reset_tracing()
+    assert len(spans) == 1
+    attrs = spans[0].attributes
+    assert attrs["fields"] == "full_name,address" and attrs["field_count"] == 2
+    blob = " ".join(str(v) for v in attrs.values())
+    assert "R2D2" not in blob and value not in blob

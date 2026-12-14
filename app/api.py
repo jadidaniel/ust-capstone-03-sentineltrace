@@ -41,7 +41,12 @@ from app.guardrails.l3_rag import AccountAssignments
 from app.guardrails.middleware import GatewayState, RateLimiter
 from app.guardrails.prd_registry import PRD_CONTROLS
 from app.kyc_image import screen_face
+from app.countries import countries_by_name
 from app.kyc_screening import (
+    DOC_RULES,
+    DOCUMENT_TYPES,
+    ID_VERIFICATION,
+    KYC_STATUSES,
     KycInputError,
     load_watchlist,
     screen_profile,
@@ -412,6 +417,7 @@ def create_app(
                 "issuing_country": intake.issuing_country,
                 "document_expiry": intake.document_expiry,
                 "kyc_status": intake.kyc_status,
+                "id_verification": intake.id_verification,  # analyst attestation only; never an ID number
             },
             "result": rec["result"].as_dict(),
             "photo_stored": rec["photo"] is not None,
@@ -425,11 +431,24 @@ def create_app(
             raise HTTPException(404, "onboarding record not found")
         return rec
 
+    meta = {
+        "countries": countries_by_name(),
+        "document_types": list(DOCUMENT_TYPES),
+        "doc_rules": {t: dict(DOC_RULES[t]) for t in DOCUMENT_TYPES},
+        "id_verification": list(ID_VERIFICATION),
+        "kyc_statuses": list(KYC_STATUSES),
+    }
+
+    @app.get("/onboarding/meta")
+    def onboarding_meta(_: Auth) -> dict[str, Any]:
+        """Static lists for the onboarding form: countries, document types and rules, allowed values."""
+        return meta
+
     @app.post("/onboarding/screen", status_code=201)
     def onboarding_screen(
         user: Auth,
         _limit: Limited,
-        full_name: str = Form(...),
+        full_name: str = Form(""),
         mobile: str = Form(""),
         address: str = Form(""),
         country: str = Form(""),
@@ -437,23 +456,40 @@ def create_app(
         issuing_country: str = Form(""),
         document_expiry: str = Form(""),
         kyc_status: str = Form("pending"),
+        id_verification: str = Form("not_checked"),
         photo: UploadFile | None = File(None),
     ) -> dict[str, Any]:
-        """Screen one customer profile. Each attribute is screened independently; any alert needs a human."""
+        """Screen one customer profile. Each attribute is screened independently; any alert needs a human.
+
+        Invalid input returns 422 with ``detail`` as a list of ``{"field", "reason"}`` covering every failing
+        field (the photo included). Reasons never echo the submitted value.
+        """
+        errors: dict[str, str] = {}
+        intake = None
         try:
             intake = validate_intake(
                 {
                     "full_name": full_name, "mobile": mobile, "address": address, "country": country,
                     "document_type": document_type, "issuing_country": issuing_country,
                     "document_expiry": document_expiry, "kyc_status": kyc_status,
+                    "id_verification": id_verification,
                 }
             )
-            photo_bytes = None
-            if photo is not None and photo.filename:
-                raw = photo.file.read(MAX_PHOTO_BYTES + 1)
-                photo_bytes = sanitize_photo(raw)
         except KycInputError as exc:
-            raise HTTPException(422, str(exc))
+            errors.update(exc.fields)
+        photo_bytes = None
+        if photo is not None and photo.filename:
+            try:
+                photo_bytes = sanitize_photo(photo.file.read(MAX_PHOTO_BYTES + 1))
+            except KycInputError as exc:
+                errors.update(exc.fields)
+        if errors or intake is None:
+            with audit_span(
+                "kyc.rejected", case_id="kyc-input", actor=user.user_id,
+                fields=",".join(errors), field_count=len(errors),  # field names and a count only
+            ):
+                pass
+            raise HTTPException(422, KycInputError(errors).as_detail())
 
         kyc_id = f"kyc-{uuid.uuid4().hex[:12]}"
         image = None
