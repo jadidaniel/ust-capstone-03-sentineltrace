@@ -43,8 +43,8 @@ Guardrails: **one registry, PRD numbering.** `app/guardrails/prd_registry.py` ho
 
 ## Frontend merge from `feature-ui-initial` (2026-12-13)
 - **Ported (uncommitted):** `ui/theme.py`, `.streamlit/config.toml`, `tests/test_theme.py`; theme, brand, summary cards, status pills and readable headers applied to `ui/streamlit_app.py`; `Dockerfile` copies `.streamlit`. Offline suite: 567 pass.
-- **Not ported:** the contract (`contract/schemas.py`, `docs/API_CONTRACT.md`, `docs/openapi.json`), `ui/mock_api.py`, the feature `api_client.py`, and the red-team/eval-gate tests. The feature UI targets `/cases/{id}/investigate`, `/decision` and `/audit`; this API has `POST /cases`, `/edit`, `/approve`, `/reject`. Decision pending: adapt the client to these routes (recommended) or add the routes and an audit endpoint to `app/api.py`.
-- Next: bring over the red-team suite and eval gate (step 4 below), plus an audit-trail view.
+- **Decided (2026-12-14):** the peer's FastAPI service (`app/api.py`) is the API. The earlier feature-branch contract, mock API, draft API and their contract tests were removed; the red-team/eval-gate tests were brought over and kept (`feature-ui-latest`). Still open: the UI polish from the feature branch (single-view radio instead of `st.tabs`, Claude/Ollama health pills).
+- Next: port the remaining UI polish, close FR-07 (surface `provider_label`), then the timing run.
 
 ## Remaining-tasks pass (2026-12-13, uncommitted)
 - **Guardrails wired:** P02 circuit breaker in `llm_router` (`call_with_fallback`), `provider_label` (`claude` / `ollama_fallback`) next to the unchanged `provider`/`fallback_used`, ZDR header on Claude calls (header name `X-Zero-Data-Retention` is a placeholder: confirm with the provider), `app/guardrails/startup.py` `run_startup_checks()` (P03 private endpoints, P15 MCP scan) called from `create_app`. `STARTUP_GUARDS=warn` by default; `enforce` refuses to start while P15 hashes are unpinned. `OLLAMA_INTERNAL_HOSTS=ollama` is needed for the compose Ollama host.
