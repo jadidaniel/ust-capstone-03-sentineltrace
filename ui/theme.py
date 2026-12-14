@@ -269,3 +269,126 @@ ACTION_LABEL = {
 }
 
 SEVERITY_TONE = {"high": "danger", "medium": "warn", "low": "info"}
+
+
+# --------------------------------------------------------------------------- revamp components
+SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
+
+STATUS_STYLE = {
+    "No draft yet": "background-color: #EEF1F5; color: #475467; font-weight: 600",
+    "Awaiting officer review": "background-color: #FFF3DC; color: #8A5A00; font-weight: 600",
+    "Approved": "background-color: #E6F4EC; color: #17633F; font-weight: 600",
+    "Rejected": "background-color: #FDEBEA; color: #A12A22; font-weight: 600",
+    "Filed": "background-color: #E8EFFD; color: #1E40AF; font-weight: 600",
+}
+
+
+def inject_login() -> None:
+    """CSS for the sign-in page (centred headings). Replaces any inline style in the app."""
+    st.markdown(
+        "<style>"
+        '[data-testid="stHeading"] h1, h1 { text-align: center; }'
+        ".login-wordmark, .login-note, .login-title { text-align: center; }"
+        "</style>",
+        unsafe_allow_html=True,
+    )
+
+
+def severity_pill(severity: str) -> str:
+    return pill(nice(severity), SEVERITY_TONE.get((severity or "").lower(), "neutral"))
+
+
+def status_pill(status: str | None, filed: bool = False) -> str:
+    if filed:
+        status = "filed"
+    return pill(STATUS_LABEL.get(status, STATUS_LABEL[None]), STATUS_TONE.get(status, "neutral"))
+
+
+def status_cell(value: str) -> str:
+    return STATUS_STYLE.get(value, "")
+
+
+def callout(tone: str, title: str, body: str = "") -> str:
+    if tone not in TONES:
+        tone = "neutral"
+    text = f'<div class="callout-title">{html.escape(title)}</div>'
+    if body:
+        text += f'<div class="callout-body">{html.escape(body)}</div>'
+    return f'<div class="callout callout-{tone}">{text}</div>'
+
+
+def show_callout(tone: str, title: str, body: str = "") -> None:
+    st.markdown(callout(tone, title, body), unsafe_allow_html=True)
+
+
+def empty_state(title: str, body: str = "") -> str:
+    text = f'<div class="empty-title">{html.escape(title)}</div>'
+    if body:
+        text += f'<div class="empty-body">{html.escape(body)}</div>'
+    return f'<div class="empty">{text}</div>'
+
+
+def show_empty_state(title: str, body: str = "") -> None:
+    st.markdown(empty_state(title, body), unsafe_allow_html=True)
+
+
+def section_label(text: str) -> str:
+    return f'<div class="section-label">{html.escape(text)}</div>'
+
+
+def show_section_label(text: str) -> None:
+    st.markdown(section_label(text), unsafe_allow_html=True)
+
+
+def kv_list(pairs: list[tuple[str, str]]) -> str:
+    items = "".join(
+        f'<div><dt class="kv-k">{html.escape(str(k))}</dt><dd class="kv-v">{html.escape(str(v))}</dd></div>'
+        for k, v in pairs
+    )
+    return f'<dl class="kv">{items}</dl>'
+
+
+def case_summary(
+    case_id: str,
+    account_id: str,
+    status_html: str,
+    severity_html: str,
+    meta: list[tuple[str, str]],
+) -> str:
+    """Case header. status_html and severity_html must come from status_pill/severity_pill."""
+    return (
+        '<div class="case-head">'
+        f"{case_heading(case_id, account_id)}"
+        f'<div class="case-pills">{status_html}{severity_html}</div>'
+        f"{kv_list(meta)}"
+        "</div>"
+    )
+
+
+def show_case_summary(
+    case_id: str,
+    account_id: str,
+    status_html: str,
+    severity_html: str,
+    meta: list[tuple[str, str]],
+) -> None:
+    st.markdown(case_summary(case_id, account_id, status_html, severity_html, meta), unsafe_allow_html=True)
+
+
+def working_notice(text: str) -> str:
+    return f'<div class="working" role="status">{html.escape(text)}</div>'
+
+
+def show_working(text: str, container=None) -> None:
+    (container if container is not None else st).markdown(working_notice(text), unsafe_allow_html=True)
+
+
+def sort_findings(findings: list[dict]) -> list[dict]:
+    """High, medium, low, then account id."""
+    return sorted(
+        findings,
+        key=lambda f: (
+            SEVERITY_ORDER.get(str(f.get("severity", "")).lower(), len(SEVERITY_ORDER)),
+            str(f.get("account_id", "")),
+        ),
+    )
