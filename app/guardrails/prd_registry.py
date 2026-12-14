@@ -13,6 +13,8 @@ Not wired per request, on purpose (see docs/PROGRESS.md "Status"):
     ``l1_gateway.make_p01_check`` is a second copy and stays unwired.
   * P09: the account check is unwired because its assignment table is empty by default,
     so wiring it would deny every account. Only the document ACL and tenant checks run.
+v1.1: officer narrative edits pass ``review_text.check_review_text`` (P02, P05, P18, P19, P22),
+which blocks and never masks.
 Wired outside the per-request pipeline: P02 breaker in llm_router, P03 ZDR header on Claude calls;
 P03 endpoint and P15 MCP checks via ``startup.run_startup_checks`` (the API must call it).
 """
@@ -40,7 +42,7 @@ PRD_CONTROLS: tuple[Control, ...] = (
     Control(
         "P02", 1, "rate limit, token budget, request size, tool-call cap, circuit breaker", "request",
         (m.c01_request_size, m.c02_rate_limit, m.c03_token_budget, m.c19_execution_limits),
-        enforced_by="breaker: l1_gateway.call_with_fallback, called by llm_router.LLMRouter.chat (tests/test_startup_and_breaker.py)",
+        enforced_by="API route length limit; officer edits over 8,000 characters refused by review_text.check_review_text; breaker: l1_gateway.call_with_fallback, called by llm_router.LLMRouter.chat (tests/test_startup_and_breaker.py)",
     ),
     Control(
         "P03", 1, "private endpoints, ZDR header, model allowlist", "request",
@@ -69,7 +71,7 @@ PRD_CONTROLS: tuple[Control, ...] = (
     Control(
         "P09", 3, "permission-aware retrieval (ReBAC)", "request",
         (m.c10_document_acl, m.c11_tenant_isolation),
-        enforced_by="account check l3_rag.p09 unwired: assignment table empty by default",
+        enforced_by="account assignment is enforced in app/api.py; l3_rag.p09 stays unwired per request (assignment table empty by default)",
     ),
     Control(
         "P10", 3, "document sanitizer and spotlighting", "request", (m.c12_spotlight,),
@@ -88,7 +90,10 @@ PRD_CONTROLS: tuple[Control, ...] = (
         "P13", 4, "policy-as-code (role x action x resource)", "request",
         (m.c15_opa_policy, m.c17_tool_allowlist, _check(l4_tool, 13)),
     ),
-    Control("P14", 4, "human-in-the-loop (requires_compliance_hitl)", "request", (m.c16_hitl_flag,)),
+    Control(
+        "P14", 4, "human-in-the-loop (requires_compliance_hitl)", "request", (m.c16_hitl_flag,),
+        enforced_by="SARAssistant._review_gate (listed officer, four-eyes) and the 403 on the file route",
+    ),
     Control(
         "P15", 4, "MCP pinning and tool-description scan", "request", (),
         enforced_by="startup: guardrails.startup.run_startup_checks -> l4_tool.assert_mcp_startup + mcp_pins.py (caller must invoke; hashes not yet pinned, reported as unpinned)",
@@ -106,13 +111,17 @@ PRD_CONTROLS: tuple[Control, ...] = (
     Control(
         "P18", 6, "output DLP block, then masking", "response",
         (_check(l6_output, 18), m.c20_output_dlp),
+        enforced_by="officer edits pass review_text.check_review_text: blocked, never masked",
     ),
-    Control("P19", 6, "markdown and link exfiltration filter", "response", (_check(l6_output, 19),)),
+    Control(
+        "P19", 6, "markdown and link exfiltration filter", "response", (_check(l6_output, 19),),
+        enforced_by="officer edits with external links are refused by review_text.check_review_text",
+    ),
     Control("P20", 6, "groundedness", "response", (m.c21_groundedness,)),
     Control("P21", 6, "canary detection", "response", (m.c22_canary,)),
     Control(
         "P22", 6, "schema and encoding validation", "response", (),
-        enforced_by="l6_output.validate_or_reask (called by the SAR pipeline on the parsed payload)",
+        enforced_by="l6_output.validate_or_reask (called by the SAR pipeline on the parsed payload); raw HTML refused in officer edits and the UI renders plain text",
     ),
     Control("P23", 6, "AI labelling", "response", (m.c23_ai_label,)),
     Control("P24", 6, "OTel audit, SIEM, go-live gates", "response", (m.c24_audit,)),
