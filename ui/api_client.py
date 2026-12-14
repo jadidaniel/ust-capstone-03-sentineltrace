@@ -14,9 +14,24 @@ DRAFT_TIMEOUT_S = 300.0  # pipeline run: Claude, or the slower Ollama fallback
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, detail: str) -> None:
+    """An HTTP error from the API. ``fields`` maps a form field to its reason when the API returns a 422
+    ``detail`` list of ``{"field", "reason"}``; ``detail`` is always a readable string."""
+
+    def __init__(self, status: int, detail: str, fields: dict[str, str] | None = None) -> None:
         super().__init__(detail)
         self.status, self.detail = status, detail
+        self.fields: dict[str, str] = dict(fields or {})
+
+
+def _field_errors(detail: Any) -> dict[str, str]:
+    """``[{"field": "mobile", "reason": "..."}, ...]`` -> ``{"mobile": "..."}``; anything else -> ``{}``."""
+    if not isinstance(detail, list):
+        return {}
+    fields: dict[str, str] = {}
+    for item in detail:
+        if isinstance(item, dict) and isinstance(item.get("field"), str) and isinstance(item.get("reason"), str):
+            fields.setdefault(item["field"], item["reason"])
+    return fields
 
 
 class ApiClient:
@@ -52,10 +67,12 @@ class ApiClient:
     def _raise(response: httpx.Response) -> None:
         if response.status_code >= 400:
             try:
-                detail = str(response.json().get("detail", ""))
-            except ValueError:
-                detail = ""
-            raise ApiError(response.status_code, detail or f"HTTP {response.status_code}")
+                raw = response.json().get("detail", "")
+            except (ValueError, AttributeError):
+                raw = ""
+            fields = _field_errors(raw)
+            detail = "; ".join(f"{k}: {v}" for k, v in fields.items()) if fields else str(raw or "")
+            raise ApiError(response.status_code, detail or f"HTTP {response.status_code}", fields)
 
     def _call(self, method: str, path: str, **kwargs: Any) -> Any:
         if not self.token:
@@ -104,6 +121,10 @@ class ApiClient:
         return self._call("GET", f"/cases/{case_id}/audit")
 
     # customer onboarding (KYC)
+    def onboarding_meta(self) -> dict:
+        """Countries, document types, document rules and allowed values for the onboarding form."""
+        return self._call("GET", "/onboarding/meta")
+
     def onboarding_screen(self, fields: dict[str, str], photo: tuple[str, bytes, str] | None = None) -> dict:
         if not self.token:
             raise ApiError(401, "Not signed in")

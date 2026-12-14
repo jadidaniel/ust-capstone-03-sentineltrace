@@ -63,6 +63,12 @@ Built from the peer plan (`docs/PLAN.md`) as three parallel workstreams, reviewe
 - **Settings:** `ACCOUNT_ASSIGNMENTS_FILE` (unset means all accounts visible) and `API_RATE_LIMIT_PER_MIN` (default 10).
 - **Browser walk-through (2026-12-14, local, no live model):** Findings, Sanctions, SAR drafts (analyst mode, empty state), KYC with the synthetic alias and the Guardrails tab all render against the real API with no server or console errors. Not done: drafting, approve, edit, file and export in the browser, because they call the live model; run them in the regression phase. Cosmetic: the "Investigate and draft SAR" button label is clipped at narrow widths.
 
+## KYC onboarding validation pass (2026-12-14)
+- **Server (`app/kyc_screening.py`, `app/countries.py`, `app/api.py`):** Unicode names (NFKC, letters and `. ' -`, 2-100, no digits or repeats); any ID-, card- or IBAN-shaped value typed into name or address is refused without echoing it (reuses the middleware detectors); E.164 mobile with IN/GB/US rules; ISO 3166-1 country codes; document rules (`DOC_RULES`: PAN card and Aadhaar card are types only, no expiry, issued in IN; passport and licence need a future expiry; utility bill dated within 3 months); `id_verification` attestation (not_checked, verified_out_of_band, failed); photo quality checks on customer uploads only (size, aspect, blank, dark, bright, blur). 422 now returns every failing field as `{"field", "reason"}`; a `kyc.rejected` audit span carries field names and a count only. New `GET /onboarding/meta`.
+- **UI:** meta-driven form with country selectboxes, a date picker, PAN card and Aadhaar card as document types, an ID verification choice, inline per-field errors from client pre-checks and from the server, and a photo preview. Falls back to the old plain fields if the meta route is unavailable.
+- **Policy:** no ID number field was added, and nothing format-validates or stores an ID number (organisation rule). Real PAN or Aadhaar verification would need an exception from the administrators.
+- **Tests:** 833 passed, 2 xfailed (the known router and model-name gaps).
+
 ## Next steps (suggested order)
 1. ~~Run `pytest` and commit the work~~ **Done 2026-12-13**: offline `pytest` gives 552 passed, 3 deselected (554 after step 2). The work is committed (`d65a787`) and sits on `feat-sentineltrace-kyc-ui`.
 2. Browser walk-through: **partly done 2026-12-14** (see the PRD v1.1 pass). Still to do: the drafting, officer edit, approve, file and export path with a real model, and image screening, both regression-phase items.
