@@ -1,7 +1,7 @@
 # SentinelTrace progress and handoff
 
 Read this first in a new session, then `docs/PRD.md` (requirements) and `CLAUDE.md` (rules).
-Last updated: 2026-12-14 (peer KYC/API branch merged into feature-ui-latest; offline suite green). Update the "Status", "Next steps" and "State of the repo" sections whenever you finish a step.
+Last updated: 2026-12-14 (PRD v1.1 pass done on `feature-ui-latest`; offline suite 685 passed, 2 xfailed). Update the "Status", "Next steps" and "State of the repo" sections whenever you finish a step.
 
 ## State of the repo
 - Integration work lives on feature branches; the shared remote is the team repo `jadidaniel/ust-capstone-03-sentineltrace`. Check `git branch -a` for the current state.
@@ -33,6 +33,8 @@ Last updated: 2026-12-14 (peer KYC/API branch merged into feature-ui-latest; off
 | FR-10 3-agent pipeline | Done (LangGraph: analyze -> screen -> draft; early exit when no findings) | `app/agents/` |
 | FR-11 Customer onboarding (KYC) screening | Done: name with aliases, address and document each screened on their own; alias/alternate-identity note; masked mobile; officer clear/escalate; erase. In-memory store only | `app/kyc_screening.py`, `app/api.py` (`/onboarding/*`), `ui/streamlit_app.py` (KYC tab), `scripts/build_watchlist_data.py`, `tests/test_kyc.py` |
 | FR-12 Image (face) screening | Coded, off by default (`IMAGE_SCREENING_ENABLED=true`). Offline tests cover the parsing, the blocks sent and the failure paths with a fake router. **Not validated against a real model**; reference photos are colour placeholders, not faces | `app/kyc_image.py`, `app/llm_router.py` (`_ollama_message`), `tests/test_kyc.py` |
+| FR-13 Guardrail status view | Done: `GET /guardrails` (authenticated; 24 controls, startup checks, assignment and rate-limit state, no secrets) and a Guardrails tab | `app/api.py`, `ui/streamlit_app.py` |
+| FR-14 Account assignment (P09) | Done: `ACCOUNT_ASSIGNMENTS_FILE`; analysts see and draft only for assigned accounts, 403 otherwise; officers see all; no file means all accounts (dev default) | `app/api.py`, `guardrails/l3_rag.py` |
 
 Claude capabilities (PRD table): CLAUDE.md done; skills `aml-typology-check` + `sar-narrative-drafter` done; subagents `.claude/agents/*` done; `.mcp.json` pinned (lint passes) but **tool-description hashes not yet pinned**; hooks wired in `.claude/settings.json` (MCP tools only); `/investigate-txn` done.
 
@@ -52,9 +54,18 @@ Guardrails: **one registry, PRD numbering.** `app/guardrails/prd_registry.py` ho
 - **FR-09:** OTel collector service in `docker-compose.prod.yml` (`policies/otel-collector.yaml`, debug exporter only) and `opentelemetry-exporter-otlp-proto-http` pinned in `requirements.txt`. Not run: no Docker; confirm the image tag, the PyPI pin and that spans arrive with case id and actor.
 - **Still open:** red-team suite and eval gate (a first attempt was blocked by the organisation's Zscaler AI Guard, nothing written; tests live on `feature-ui-initial`), MCP hash pinning, P01 virtual keys, P09 account check, persistence, model-string decision, Docker run, live ACC-9042 timing and failover runs.
 
+## PRD v1.1 pass (2026-12-14)
+Built from the peer plan (`docs/PLAN.md`) as three parallel workstreams, reviewed and merged on `feature-ui-latest`.
+- **Guardrails (A):** `app/guardrails/review_text.py` `check_review_text` runs on every officer edit, right after the officer check and before grounding: length (P02), control characters and raw HTML (P22), injection and role spoofing (P05), output DLP that blocks and never masks (P18), external or untrusted links (P19). A violation becomes a 400 naming the control and the kind of problem, never the value. Registry notes updated for P02, P09, P14, P18, P19, P22. Known gap found: the L6 internal-IP pattern misses an address followed by a sentence-final dot; the edit check works around it, the L6 function itself is unchanged.
+- **API (B):** per-user account assignment (`ACCOUNT_ASSIGNMENTS_FILE`, example in `data/account_assignments.example.json`; an unlisted analyst gets empty views and 403 on drafting, with an `access.denied` span); per-user route limit on `POST /cases` and `POST /onboarding/screen` (`API_RATE_LIMIT_PER_MIN`, default 10, returns 429 with `Retry-After`); security headers on every response including errors; `GET /guardrails`. Note: the limit counts before the assignment check, so a denied draft still uses one request.
+- **UI (C):** page subtitle and header pills, an Analyst or Officer mode pill and a "How it works" list in the sidebar, an account filter, a "New investigation" box, a case progress stepper (Drafted, Officer review, Approved, Filed, or Rejected), approve, reject, export, record-as-filed and edit hidden in analyst mode, erase behind a confirmation checkbox, KYC pills per attribute, and a Guardrails tab. The UI still imports no backend code.
+- **Tests:** 633 passed before, 685 passed and 2 xfailed after (the 2 are the known Member 1 gaps: the router `provider` label and the model-name allowlist). New files: `tests/test_review_text.py`, `tests/test_api_hardening.py`; `tests/test_ui.py` and `tests/test_theme.py` extended.
+- **Settings:** `ACCOUNT_ASSIGNMENTS_FILE` (unset means all accounts visible) and `API_RATE_LIMIT_PER_MIN` (default 10).
+- **Browser walk-through (2026-12-14, local, no live model):** Findings, Sanctions, SAR drafts (analyst mode, empty state), KYC with the synthetic alias and the Guardrails tab all render against the real API with no server or console errors. Not done: drafting, approve, edit, file and export in the browser, because they call the live model; run them in the regression phase. Cosmetic: the "Investigate and draft SAR" button label is clipped at narrow widths.
+
 ## Next steps (suggested order)
 1. ~~Run `pytest` and commit the work~~ **Done 2026-12-13**: offline `pytest` gives 552 passed, 3 deselected (554 after step 2). The work is committed (`d65a787`) and sits on `feat-sentineltrace-kyc-ui`.
-2. Browser walk-through of the Streamlit screens (SAR drafts and KYC), which has only been tested with AppTest and curl. Live drafting and image screening are regression-phase items.
+2. Browser walk-through: **partly done 2026-12-14** (see the PRD v1.1 pass). Still to do: the drafting, officer edit, approve, file and export path with a real model, and image screening, both regression-phase items.
 3. **Align the 24 controls with the PRD table**: **Done 2026-12-13 (registry only).** One registry in `prd_registry.py` with P01-P24; duplicate C-checks merged under PRD ids; 554 offline tests pass. Still open: wire the three gaps in the Status section (breaker into `llm_router`, the private-endpoint check and ZDR header on Claude calls, and the MCP startup scan), and decide on P09 (assignment source) and P01 virtual keys.
 4. **Release gate**: `tests/test_eval_gate.py` (PRD acceptance list) + a red-team suite capturing real prompts through the pipeline and asserting 0 unmasked identifiers; groundedness test set; timing check for ACC-9042; onboarding red-team set (alias, address-only, near names, unrelated names).
 5. **Persistence**: SAR cases and onboarding records are in memory only and are lost on restart. Decide on a store before any multi-user demo.
