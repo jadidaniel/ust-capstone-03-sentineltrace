@@ -56,14 +56,18 @@ def sign_out(client: ApiClient, notice: str = "") -> None:
 
 def render_login(client: ApiClient) -> None:
     """Sign-in page. The API checks the password and decides the role; nothing here chooses one."""
-    st.title(APP_TITLE)
-    theme.show_subtitle("Sign in to review flagged accounts and suspicious activity reports.")
-    _, centre, _ = st.columns([1, 1.2, 1])
+    theme.hide_sidebar()
+    _, centre, _ = st.columns([1, 1.1, 1])
     with centre:
+        st.markdown(theme.login_wordmark(), unsafe_allow_html=True)
+        st.title(APP_TITLE)
+        theme.show_subtitle("Sign in to review flagged accounts and suspicious activity reports.")
+        st.markdown('<style>[data-testid="stHeading"] { justify-content: center; text-align: center; }'
+                    '[data-testid="stHeading"] h1 { text-align: center; font-size: 1.2rem !important; }'
+                    ".page-sub { text-align: center; }</style>", unsafe_allow_html=True)
         if notice := st.session_state.pop("login_notice", ""):
             st.info(notice)
         with st.form("sign-in", border=True):
-            st.markdown("**Sign in**")
             username = st.text_input("User name", autocomplete="username")
             password = st.text_input("Password", type="password", autocomplete="current-password")
             submitted = st.form_submit_button("Sign in", type="primary", use_container_width=True)
@@ -75,14 +79,17 @@ def render_login(client: ApiClient) -> None:
                 st.error(exc.detail if exc.status in (401, 429) else f"Sign-in failed ({exc.status})")
             except httpx.HTTPError:
                 st.error("The service is not reachable. Check that the API is running and try again.")
-        st.caption("Demo accounts: analyst-1, analyst-2, officer-1, officer-2. Synthetic data only.")
+        st.markdown(
+            '<div class="login-note">Demo accounts: analyst-1, analyst-2, officer-1, officer-2.<br>'
+            "Synthetic data only.</div>",
+            unsafe_allow_html=True,
+        )
 
 
 def render_sidebar(client: ApiClient) -> None:
     with st.sidebar:
         theme.brand()
-        st.markdown(f"**{client.display_name}**")
-        st.caption(f"{ROLE_TEXT.get(client.role, client.role)} \u00b7 {client.user_id}")
+        theme.show_user_card(client.display_name, ROLE_TEXT.get(client.role, client.role), client.user_id)
         if st.button("Sign out", key="sign-out", use_container_width=True):
             sign_out(client)
         with st.expander("How it works"):
@@ -92,15 +99,15 @@ def render_sidebar(client: ApiClient) -> None:
                 "3. A Compliance Officer reviews, edits and approves.\n"
                 "4. The approved SAR is recorded as filed internally."
             )
+        theme.show_side_note(
+            "Synthetic data only. Identifiers are masked before any model call. "
+            "A Compliance Officer must approve every report."
+        )
 
 
 def render_header() -> None:
     st.title(APP_TITLE)
     theme.show_subtitle("Detect, investigate and draft suspicious activity reports with a human in the loop.")
-    st.caption(
-        "Synthetic data only. Identifiers are masked before any model call. "
-        "A Compliance Officer must approve every report."
-    )
 
 
 def render_findings(findings: list[dict], screening: list[dict], transactions: list[dict]) -> None:
@@ -114,8 +121,7 @@ def render_findings(findings: list[dict], screening: list[dict], transactions: l
     if findings:
         chosen = st.multiselect("Filter by account", sorted({f["account_id"] for f in findings}))
         shown = [f for f in findings if f["account_id"] in chosen] if chosen else findings
-        st.dataframe(
-            pd.DataFrame(
+        table = pd.DataFrame(
                 [
                     {
                         "Account": f["account_id"],
@@ -128,9 +134,12 @@ def render_findings(findings: list[dict], screening: list[dict], transactions: l
                     }
                     for f in shown
                 ]
-            ),
+            )
+        st.dataframe(
+            table.style.map(theme.severity_cell, subset=["Severity"]),
             width="stretch",
             hide_index=True,
+            column_config={"Summary": st.column_config.TextColumn("Summary", width="large")},
         )
     else:
         st.info("No typologies detected.")
@@ -170,7 +179,7 @@ def render_sar_tab(client: ApiClient, findings: list[dict]) -> None:
         return
     with st.container(border=True):
         st.markdown("**New investigation**")
-        pick, go = st.columns([3, 1], vertical_alignment="bottom")
+        pick, go = st.columns([3, 2], vertical_alignment="bottom")
         account = pick.selectbox("Flagged account", accounts)
         if go.button("Investigate and draft SAR", type="primary"):
             try:
@@ -203,8 +212,14 @@ def render_case(case: dict, client: ApiClient) -> None:
     payload, case_id = case["payload"], case["case_id"]
     status = "filed" if case["filed"] else payload["status"]
     with st.container(border=True):
-        st.markdown(f"**Case {case_id}** \u00b7 account {case['account_id']}")
-        st.markdown(f"**Status:** {theme.STATUS_LABEL.get(status, theme.nice(status))}")
+        head, badge = st.columns([4, 1], vertical_alignment="center")
+        head.markdown(theme.case_heading(case_id, case["account_id"]), unsafe_allow_html=True)
+        badge.markdown(
+            '<div style="text-align:right">'
+            + theme.pill(theme.STATUS_LABEL.get(status, theme.nice(status)), theme.STATUS_TONE.get(status, "neutral"))
+            + "</div>",
+            unsafe_allow_html=True,
+        )
         theme.show_stepper(status)
         st.caption(
             f"Drafted via {payload['provider']} in {case['elapsed_s']} s \u00b7 drafted by {payload['drafted_by']} \u00b7 "

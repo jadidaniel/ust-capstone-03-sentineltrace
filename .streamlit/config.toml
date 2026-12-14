@@ -3,20 +3,20 @@
 
 [theme]
 base = "light"
-primaryColor = "#1F3A5F"
-backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F3F4F6"
+primaryColor = "#1D4ED8"
+backgroundColor = "#F4F6F9"
+secondaryBackgroundColor = "#FFFFFF"
 textColor = "#1F2937"
 font = "sans serif"
-baseRadius = "0.35rem"
-borderColor = "#E5E7EB"
+baseRadius = "0.5rem"
+borderColor = "#E3E7EE"
 
 [theme.sidebar]
-backgroundColor = "#F9FAFB"
-secondaryBackgroundColor = "#EEF0F3"
-textColor = "#1F2937"
-primaryColor = "#1F3A5F"
-borderColor = "#E5E7EB"
+backgroundColor = "#14213D"
+secondaryBackgroundColor = "#1B2C50"
+textColor = "#D6DEEC"
+primaryColor = "#6C8EF5"
+borderColor = "#2E3D60"
 
 [client]
 toolbarMode = "minimal"

@@ -78,3 +78,19 @@ def test_subtitle_escapes_hostile_strings(payload):
 
 def test_national_id_is_readable():
     assert theme.nice("national_id") == "National ID"
+
+
+@pytest.mark.parametrize("payload", HOSTILE)
+def test_user_card_and_case_heading_escape_hostile_strings(payload):
+    for html in (theme.user_card(payload, payload, payload), theme.case_heading(payload, payload)):
+        assert "<img" not in html and "<script" not in html and "<svg" not in html
+
+
+def test_initials_use_at_most_two_words():
+    assert theme.initials("Priya Raman") == "PR"
+    assert theme.initials("analyst-1") == "A1"
+    assert theme.initials("") == "?"
+
+
+def test_severity_cells_are_styled_only_for_known_levels():
+    assert "FDEBEA" in theme.severity_cell("High") and theme.severity_cell("Other") == ""

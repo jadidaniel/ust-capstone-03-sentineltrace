@@ -121,8 +121,8 @@ def test_sign_in_shows_name_and_role_and_the_four_tabs(app):
 
 
 def test_officer_sees_the_officer_role_from_the_server(officer_app):
-    side = " ".join(c.value for c in officer_app.sidebar.caption)
-    assert "Compliance Officer" in side
+    side = " ".join(m.value for m in officer_app.sidebar.markdown)
+    assert "Compliance Officer" in side and "Test Officer" in side
 
 
 def test_sign_out_returns_to_the_sign_in_page(app):

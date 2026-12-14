@@ -15,51 +15,97 @@ TONES = ("ok", "info", "warn", "danger", "neutral")
 
 CSS = """
 <style>
-.block-container { padding-top: 2rem; padding-bottom: 3rem; max-width: 1240px; }
-h1 { font-weight: 600; font-size: 1.65rem; letter-spacing: 0; margin-bottom: 0.15rem; color: #111827; }
-h2, h3 { font-weight: 600; letter-spacing: 0; color: #111827; }
-h3 { font-size: 1.1rem; margin-top: 1.2rem; }
+/* ---- page: light grey canvas, white cards ---- */
+[data-testid="stAppViewContainer"] > .main, [data-testid="stApp"] { background: #F4F6F9; }
+[data-testid="stHeader"] { background: transparent; }
+.block-container { padding-top: 1.6rem; padding-bottom: 3rem; max-width: 1280px; }
 #MainMenu, footer { visibility: hidden; }
+h1, [data-testid="stHeading"] h1 { font-weight: 650 !important; font-size: 1.55rem !important; line-height: 1.3 !important;
+  letter-spacing: -0.01em; margin: 0 !important; padding: 0 !important; color: #14213D !important; }
+h2, h3, [data-testid="stHeading"] h2, [data-testid="stHeading"] h3 { font-weight: 600 !important;
+  font-size: 1.1rem !important; letter-spacing: -0.005em; color: #14213D !important; }
+.stButton > button p { white-space: normal; line-height: 1.25; }
+h3 { font-size: 1.05rem; margin: 1.3rem 0 0.5rem 0; }
+p, label, li { color: #2B3445; }
+.page-sub { font-size: 0.9rem; color: #667085; margin: 0.15rem 0 1.1rem 0; }
 
-/* summary figures: flat, hairline border, no shadow */
-[data-testid="stMetric"] { background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 6px; padding: 0.75rem 1rem; }
-[data-testid="stMetricLabel"] p { color: #6B7280; font-size: 0.78rem; font-weight: 500; white-space: normal; overflow: visible; }
+/* ---- tabs ---- */
+[data-baseweb="tab-list"] { gap: 0.1rem; border-bottom: 1px solid #DDE2EA; margin-bottom: 0.4rem; }
+[data-baseweb="tab"] { height: 2.6rem; padding: 0 1rem; font-weight: 500; color: #667085; }
+[aria-selected="true"][data-baseweb="tab"] { color: #14213D; font-weight: 600; }
+[data-baseweb="tab-highlight"] { background-color: #1D4ED8 !important; height: 2px; }
+
+/* ---- summary figures ---- */
+[data-testid="stMetric"] { background: #FFFFFF; border: 1px solid #E3E7EE; border-left: 3px solid #1D4ED8;
+  border-radius: 8px; padding: 0.85rem 1.1rem; box-shadow: 0 1px 2px rgba(20, 33, 61, 0.04); }
+[data-testid="stMetricLabel"] p { color: #667085; font-size: 0.78rem; font-weight: 500; text-transform: uppercase;
+  letter-spacing: 0.04em; white-space: normal; overflow: visible; }
 [data-testid="stMetricLabel"] { overflow: visible; }
-[data-testid="stMetricValue"] { font-weight: 600; font-size: clamp(1.3rem, 2vw, 1.8rem); overflow: visible; }
+[data-testid="stMetricValue"] { font-weight: 650; color: #14213D; font-size: clamp(1.4rem, 2vw, 1.9rem); overflow: visible; }
 [data-testid="stMetricValue"] > div { overflow: visible; text-overflow: clip; }
-[data-testid="stDataFrame"] { border: 1px solid #E5E7EB; border-radius: 6px; overflow: hidden; }
-[data-testid="stTextArea"] textarea { font-size: 0.92rem; line-height: 1.55; }
+
+/* ---- cards, tables, forms ---- */
+[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"]) { border-radius: 10px; }
+[data-testid="stForm"], div[data-testid="stVerticalBlockBorderWrapper"] { background: #FFFFFF; border-color: #E3E7EE; }
+[data-testid="stDataFrame"] { background: #FFFFFF; border: 1px solid #E3E7EE; border-radius: 8px; overflow: hidden; }
+[data-testid="stExpander"] { background: #FFFFFF; border: 1px solid #E3E7EE; border-radius: 8px; }
+[data-testid="stExpander"] summary { font-weight: 500; }
+[data-testid="stTextArea"] textarea { font-size: 0.92rem; line-height: 1.55; background: #FFFFFF; }
+[data-testid="stAlert"] { border-radius: 8px; }
 .stButton > button, .stDownloadButton > button, [data-testid="stFormSubmitButton"] > button {
-  border-radius: 5px; font-weight: 500; }
-[data-testid="stForm"], [data-testid="stVerticalBlockBorderWrapper"] { border-color: #E5E7EB; border-radius: 6px; }
-[data-baseweb="tab-list"] { gap: 0.25rem; border-bottom: 1px solid #E5E7EB; }
-[data-baseweb="tab"] { font-weight: 500; }
+  border-radius: 6px; font-weight: 500; padding: 0.45rem 1rem; }
+button[kind="primary"], button[data-testid="stBaseButton-primary"], button[data-testid="stBaseButton-primaryFormSubmit"] {
+  background: #1D4ED8 !important; border-color: #1D4ED8 !important; }
+button[kind="primary"] *, button[data-testid="stBaseButton-primary"] *, button[data-testid="stBaseButton-primaryFormSubmit"] * {
+  color: #FFFFFF !important; }
+button[kind="primary"]:hover, button[data-testid="stBaseButton-primary"]:hover,
+button[data-testid="stBaseButton-primaryFormSubmit"]:hover { background: #1E40AF !important; border-color: #1E40AF !important; }
 
-/* labels (kept as small neutral tags, not coloured pills) */
-.pill { display: inline-block; padding: 0.1rem 0.55rem; border-radius: 4px; font-size: 0.78rem;
-  font-weight: 500; line-height: 1.5; border: 1px solid #D1D5DB; margin: 0 0.4rem 0.4rem 0; white-space: nowrap; }
-.pill-ok      { background: #F0F7F2; color: #1F5D3A; border-color: #C9DFD0; }
-.pill-info    { background: #F3F4F6; color: #374151; border-color: #D1D5DB; }
-.pill-warn    { background: #FBF5E8; color: #7A5410; border-color: #E8D9B5; }
-.pill-danger  { background: #FBEFEF; color: #8F2A2A; border-color: #EBCACA; }
-.pill-neutral { background: #F3F4F6; color: #4B5563; border-color: #E5E7EB; }
+/* ---- status badges ---- */
+.pill { display: inline-block; padding: 0.16rem 0.65rem; border-radius: 999px; font-size: 0.75rem;
+  font-weight: 600; line-height: 1.5; border: 1px solid transparent; white-space: nowrap; }
+.pill-ok      { background: #E6F4EC; color: #17633F; border-color: #C3E3D0; }
+.pill-info    { background: #E8EFFD; color: #1E40AF; border-color: #C9D8F7; }
+.pill-warn    { background: #FFF3DC; color: #8A5A00; border-color: #F2DDAA; }
+.pill-danger  { background: #FDEBEA; color: #A12A22; border-color: #F3C9C5; }
+.pill-neutral { background: #EEF1F5; color: #475467; border-color: #DDE2EA; }
 
-/* sidebar wordmark */
-.brand { margin: 0.2rem 0 1.1rem 0; padding-bottom: 0.9rem; border-bottom: 1px solid #E5E7EB; }
-.brand-name { font-weight: 700; font-size: 1.05rem; color: #1F3A5F; line-height: 1.2; }
-.brand-sub { font-size: 0.74rem; color: #6B7280; margin-top: 0.1rem; }
+/* ---- sidebar: deep navy ---- */
+[data-testid="stSidebar"] { background: #14213D; border-right: none; }
+[data-testid="stSidebar"] * { color: #D6DEEC; }
+[data-testid="stSidebar"] [data-testid="stSidebarContent"] { padding-top: 0.6rem; }
+[data-testid="stSidebar"] .stButton > button { background: transparent; border: 1px solid #3B4A6B; color: #E6ECF7; }
+[data-testid="stSidebar"] .stButton > button:hover { background: #1F3159; border-color: #5A6D96; color: #FFFFFF; }
+[data-testid="stSidebar"] [data-testid="stExpander"] { background: transparent; border: 1px solid #2E3D60; }
+[data-testid="stSidebar"] [data-testid="stExpander"] * { color: #C2CCE0; }
+[data-testid="stSidebar"] hr { border-color: #2E3D60; }
+.brand { margin: 0.3rem 0 1.4rem 0; }
+.brand-name { font-weight: 700; font-size: 1.15rem; color: #FFFFFF !important; letter-spacing: 0.01em; }
+.brand-sub { font-size: 0.74rem; color: #8FA0C2 !important; margin-top: 0.15rem; }
+.user-card { display: flex; align-items: center; gap: 0.75rem; padding: 0.75rem 0.8rem; margin-bottom: 0.8rem;
+  background: #1B2C50; border: 1px solid #2E3D60; border-radius: 10px; }
+.avatar { flex: 0 0 2.4rem; height: 2.4rem; border-radius: 50%; display: grid; place-items: center;
+  background: #3B5BDB; color: #FFFFFF !important; font-weight: 650; font-size: 0.9rem; }
+.user-name { font-weight: 600; color: #FFFFFF !important; font-size: 0.95rem; line-height: 1.2; }
+.user-role { font-size: 0.76rem; color: #9DB0D6 !important; margin-top: 0.1rem; }
+.side-note { font-size: 0.74rem; color: #8FA0C2 !important; line-height: 1.5; margin-top: 1.2rem; }
 
-/* page subtitle */
-.page-sub { font-size: 0.95rem; color: #6B7280; margin: 0 0 0.6rem 0; }
+/* ---- sign-in page ---- */
+.login-wordmark { text-align: center; margin: 3.5rem 0 1.2rem 0; }
+.login-wordmark .name { font-size: 1.5rem; font-weight: 700; color: #14213D; letter-spacing: 0.01em; }
+.login-wordmark .sub { font-size: 0.88rem; color: #667085; margin-top: 0.2rem; }
+.login-card-title h1 { text-align: center; font-size: 1.15rem !important; }
+.login-note { text-align: center; font-size: 0.78rem; color: #8A94A6; margin-top: 0.8rem; }
 
-/* case progress: plain text steps */
-.stepper { display: flex; flex-wrap: wrap; gap: 0.3rem 1.1rem; margin: 0.2rem 0 0.8rem 0;
-  padding-bottom: 0.6rem; border-bottom: 1px solid #F3F4F6; }
-.step { font-size: 0.82rem; font-weight: 500; color: #9CA3AF; }
-.step-done { color: #1F5D3A; }
-.step-current { color: #1F3A5F; font-weight: 700; }
-.step-todo { color: #9CA3AF; }
-.step-stopped { color: #8F2A2A; }
+/* ---- case header and progress ---- */
+.case-title { font-size: 1rem; font-weight: 600; color: #14213D; margin: 0.1rem 0; }
+.case-meta { font-size: 0.82rem; color: #667085; }
+.stepper { display: flex; gap: 0.5rem; margin: 0.6rem 0 1rem 0; }
+.step { flex: 1; font-size: 0.78rem; font-weight: 500; color: #98A2B3; border-top: 3px solid #E3E7EE; padding-top: 0.4rem; }
+.step-done { color: #17633F; border-top-color: #2E9E6B; }
+.step-current { color: #1D4ED8; font-weight: 650; border-top-color: #1D4ED8; }
+.step-todo { color: #98A2B3; }
+.step-stopped { color: #A12A22; border-top-color: #D9534A; }
 </style>
 """
 
@@ -131,6 +177,57 @@ def brand() -> None:
         '<div class="brand-sub">AML and KYC investigations</div></div>',
         unsafe_allow_html=True,
     )
+
+
+def initials(name: str) -> str:
+    parts = [w for w in name.replace("-", " ").split() if w]
+    return "".join(w[0] for w in parts[:2]).upper() or "?"
+
+
+def user_card(name: str, role_text: str, user_id: str) -> str:
+    """Sidebar user card. All text is escaped."""
+    return (
+        f'<div class="user-card"><div class="avatar">{html.escape(initials(name))}</div><div>'
+        f'<div class="user-name">{html.escape(name)}</div>'
+        f'<div class="user-role">{html.escape(role_text)} \u00b7 {html.escape(user_id)}</div></div></div>'
+    )
+
+
+def show_user_card(name: str, role_text: str, user_id: str) -> None:
+    st.markdown(user_card(name, role_text, user_id), unsafe_allow_html=True)
+
+
+def show_side_note(text: str) -> None:
+    st.markdown(f'<div class="side-note">{html.escape(text)}</div>', unsafe_allow_html=True)
+
+
+def login_wordmark() -> str:
+    return (
+        '<div class="login-wordmark"><div class="name">SentinelTrace</div>'
+        '<div class="sub">AML and KYC investigations</div></div>'
+    )
+
+
+def hide_sidebar() -> None:
+    st.markdown(
+        '<style>[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"] { display: none; }</style>',
+        unsafe_allow_html=True,
+    )
+
+
+def case_heading(case_id: str, account_id: str) -> str:
+    return f'<div class="case-title">Case {html.escape(case_id)} \u00b7 account {html.escape(account_id)}</div>'
+
+
+SEVERITY_STYLE = {
+    "High": "background-color: #FDEBEA; color: #A12A22; font-weight: 600",
+    "Medium": "background-color: #FFF3DC; color: #8A5A00; font-weight: 600",
+    "Low": "background-color: #E8EFFD; color: #1E40AF; font-weight: 600",
+}
+
+
+def severity_cell(value: str) -> str:
+    return SEVERITY_STYLE.get(value, "")
 
 
 # --------------------------------------------------------------------------- readable labels
