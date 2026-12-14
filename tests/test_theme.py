@@ -45,3 +45,36 @@ def test_every_status_and_action_has_a_label_and_tone():
     statuses = {None, "pending_officer_approval", "approved", "rejected", "filed"}
     assert statuses == set(theme.STATUS_LABEL) == set(theme.STATUS_TONE)
     assert set(theme.STATUS_TONE.values()) <= set(theme.TONES)
+
+
+def test_stepper_states_for_each_status():
+    def states(status):
+        return dict(theme.case_step_states(status))
+
+    assert states("pending_officer_approval") == {
+        "Drafted": "done", "Officer review": "current", "Approved": "todo", "Filed": "todo",
+    }
+    assert states("approved") == {"Drafted": "done", "Officer review": "done", "Approved": "done", "Filed": "current"}
+    assert set(states("filed").values()) == {"done"}
+    rejected = states("rejected")
+    assert rejected["Rejected"] == "stopped" and rejected["Drafted"] == "done" and "Approved" not in rejected
+
+
+def test_stepper_html_uses_only_fixed_classes():
+    for status in (None, "pending_officer_approval", "approved", "filed", "rejected"):
+        html = theme.stepper(status)
+        classes = set(re.findall(r'class="([^"]+)"', html))
+        allowed = {"stepper"} | {f"step step-{s}" for s in theme.STEP_STATES}
+        assert classes <= allowed
+        assert "\u2713 Drafted" in html or status is None
+
+
+@pytest.mark.parametrize("payload", HOSTILE)
+def test_subtitle_escapes_hostile_strings(payload):
+    html = theme.subtitle(payload)
+    inner = re.sub(r'^<p class="page-sub">|</p>$', "", html)
+    assert "<" not in inner and ">" not in inner
+
+
+def test_national_id_is_readable():
+    assert theme.nice("national_id") == "National ID"
