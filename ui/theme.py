@@ -106,6 +106,60 @@ button[data-testid="stBaseButton-primaryFormSubmit"]:hover { background: #1E40AF
 .step-current { color: #1D4ED8; font-weight: 650; border-top-color: #1D4ED8; }
 .step-todo { color: #98A2B3; }
 .step-stopped { color: #A12A22; border-top-color: #D9534A; }
+
+/* ---- focus rings (never remove an outline without a replacement) ---- */
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible,
+[role="radio"]:focus-visible, [data-baseweb="select"]:focus-within, summary:focus-visible,
+[data-testid="stCheckbox"] input:focus-visible + div, [data-testid="stRadio"] label:focus-within {
+  outline: 2px solid #1D4ED8; outline-offset: 2px; }
+[data-testid="stSidebar"] button:focus-visible, [data-testid="stSidebar"] a:focus-visible,
+[data-testid="stSidebar"] summary:focus-visible, [data-testid="stSidebar"] [data-testid="stRadio"] label:focus-within {
+  outline: 2px solid #9DB4FF; outline-offset: 2px; }
+input, textarea, [data-baseweb="select"] > div, [data-baseweb="input"] { border-color: #8A94A6; }
+
+/* ---- sidebar navigation: radio styled as a list with a left bar ---- */
+[data-testid="stSidebar"] [data-testid="stRadio"] [role="radiogroup"] { gap: 0.15rem; }
+[data-testid="stSidebar"] [data-testid="stRadio"] label { padding: 0.5rem 0.75rem; border-left: 3px solid transparent;
+  border-radius: 0 6px 6px 0; width: 100%; cursor: pointer; transition: background-color 120ms, border-color 120ms; }
+[data-testid="stSidebar"] [data-testid="stRadio"] label > div:first-child { display: none; }
+[data-testid="stSidebar"] [data-testid="stRadio"] label:hover { background: #1B2C50; }
+[data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) { background: #1B2C50;
+  border-left-color: #9DB4FF; font-weight: 600; }
+[data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) * { color: #FFFFFF; font-weight: 600; }
+.stButton > button, .stDownloadButton > button { transition: background-color 120ms, border-color 120ms, color 120ms; }
+
+/* ---- callout, empty state, section label, key-values, case header, working notice ---- */
+.callout { border: 1px solid transparent; border-left-width: 4px; border-radius: 10px; padding: 0.75rem 1rem; margin: 0.4rem 0 0.8rem 0; }
+.callout-title { font-weight: 600; font-size: 0.9375rem; line-height: 1.3; }
+.callout-body { font-size: 0.8125rem; line-height: 1.5; margin-top: 0.15rem; }
+.callout-ok      { background: #E6F4EC; color: #17633F; border-color: #17633F; }
+.callout-info    { background: #E8EFFD; color: #1E40AF; border-color: #1E40AF; }
+.callout-warn    { background: #FFF3DC; color: #8A5A00; border-color: #8A5A00; }
+.callout-danger  { background: #FDEBEA; color: #A12A22; border-color: #A12A22; }
+.callout-neutral { background: #EEF1F5; color: #475467; border-color: #475467; }
+.empty { border: 1px dashed #8A94A6; border-radius: 10px; background: #FFFFFF; padding: 1.5rem 1rem; text-align: center; margin: 0.6rem 0; }
+.empty-title { font-weight: 600; font-size: 1.0625rem; color: #14213D; line-height: 1.3; }
+.empty-body { font-size: 0.8125rem; color: #667085; margin-top: 0.25rem; line-height: 1.5; }
+.section-label { font-size: 0.75rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: #667085; margin: 1rem 0 0.4rem 0; }
+.kv { display: flex; flex-wrap: wrap; gap: 0.25rem 1.5rem; margin: 0.4rem 0 0 0; }
+.kv > div { display: flex; gap: 0.4rem; align-items: baseline; }
+.kv-k { font-size: 0.75rem; color: #667085; font-weight: 500; }
+.kv-v { font-size: 0.8125rem; color: #1F2937; margin: 0; }
+.case-head { background: #FFFFFF; border: 1px solid #DDE2EA; border-radius: 10px; padding: 0.9rem 1.1rem; margin: 0.4rem 0 0.6rem 0; }
+.case-pills { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.4rem; }
+.working { background: #E8EFFD; color: #1E40AF; border: 1px solid #C9D8F7; border-radius: 10px; padding: 0.75rem 1rem;
+  font-size: 0.9375rem; line-height: 1.5; margin: 0.4rem 0; }
+
+/* ---- responsive ---- */
+[data-testid="stMetric"] { min-width: 10rem; }
+@media (max-width: 900px) {
+  [data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) { flex-wrap: wrap; }
+  [data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > [data-testid="stColumn"] { flex: 1 1 45%; min-width: 10rem; }
+  .stepper { flex-wrap: wrap; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
 </style>
 """
 
