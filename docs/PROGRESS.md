@@ -33,7 +33,7 @@ Last updated: 2026-12-14 (PRD v1.1 pass done on `feature-ui-latest`; offline sui
 | FR-10 3-agent pipeline | Done (LangGraph: analyze -> screen -> draft; early exit when no findings) | `app/agents/` |
 | FR-11 Customer onboarding (KYC) screening | Done: name with aliases, address and document each screened on their own; alias/alternate-identity note; masked mobile; officer clear/escalate; erase. In-memory store only | `app/kyc_screening.py`, `app/api.py` (`/onboarding/*`), `ui/streamlit_app.py` (KYC tab), `scripts/build_watchlist_data.py`, `tests/test_kyc.py` |
 | FR-12 Image (face) screening | Coded, off by default (`IMAGE_SCREENING_ENABLED=true`). Offline tests cover the parsing, the blocks sent and the failure paths with a fake router. **Not validated against a real model**; reference photos are colour placeholders, not faces | `app/kyc_image.py`, `app/llm_router.py` (`_ollama_message`), `tests/test_kyc.py` |
-| FR-13 Guardrail status view | Done: `GET /guardrails` (authenticated; 24 controls, startup checks, assignment and rate-limit state, no secrets) and a Guardrails tab | `app/api.py`, `ui/streamlit_app.py` |
+| FR-13 Guardrail status view | Done: `GET /guardrails` (authenticated; 24 controls, startup checks, assignment and rate-limit state, no secrets) API route only (the UI tab was removed on request: not needed by end users) | `app/api.py` |
 | FR-14 Account assignment (P09) | Done: `ACCOUNT_ASSIGNMENTS_FILE`; analysts see and draft only for assigned accounts, 403 otherwise; officers see all; no file means all accounts (dev default) | `app/api.py`, `guardrails/l3_rag.py` |
 
 Claude capabilities (PRD table): CLAUDE.md done; skills `aml-typology-check` + `sar-narrative-drafter` done; subagents `.claude/agents/*` done; `.mcp.json` pinned (lint passes) but **tool-description hashes not yet pinned**; hooks wired in `.claude/settings.json` (MCP tools only); `/investigate-txn` done.
@@ -81,7 +81,8 @@ Built from the peer plan (`docs/PLAN.md`) as three parallel workstreams, reviewe
 - Ollama draft latency (~100-120 s) leaves a thin margin against the 3-minute target.
 - Onboarding and SAR case stores are in memory. Erase removes the entry, but nothing persists to erase from disk.
 - Watchlist photos are generated colour tiles. They test the image path only; they say nothing about face-matching accuracy. Vision-model face matching is unreliable and can be biased; it is a triage signal for a human.
-- The demo mock issuer (`MOCK_OIDC_ENABLED=true`) mints a token for any user ID. It is not an identity control.
+- **Sign-in (2026-12-14):** `POST /auth/login` checks a user name and password against a SQLite database (`data/users.db`, created by `python scripts/make_demo_users.py`; PBKDF2 hashes; git-ignored). The API decides the role from `COMPLIANCE_OFFICERS`; the UI has no ID boxes, shows name and role, and has Sign out. Eight attempts a minute per user and source. `/auth/mock-token` remains for tests only. This is still a demo identity, not production SSO. Run the script once before starting the API, or nobody can sign in.
+- The Guardrails tab was removed from the UI; `GET /guardrails` stays. UI restyled to a plain neutral look (one navy accent, no emoji, flat tables).
 - The alias check only finds aliases the watchlist lists. It does not discover new ones.
 
 ## Quick commands

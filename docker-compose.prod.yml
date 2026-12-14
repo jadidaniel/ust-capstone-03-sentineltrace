@@ -30,6 +30,8 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       OTEL_SERVICE_NAME: sentineltrace-api
       MOCK_OIDC_ENABLED: "true"
+      # Sign-in reads accounts from a SQLite file (default data/users.db, override USERS_DB). Create it with
+      # scripts/make_demo_users.py and mount it read-only; not yet run on a Docker host.
     user: "10001:10001"
     read_only: true
     tmpfs:

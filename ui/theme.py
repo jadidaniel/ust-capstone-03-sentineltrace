@@ -15,56 +15,51 @@ TONES = ("ok", "info", "warn", "danger", "neutral")
 
 CSS = """
 <style>
-.block-container { padding-top: 2.2rem; padding-bottom: 3rem; max-width: 1280px; }
-h1 { font-weight: 750; letter-spacing: -0.02em; margin-bottom: 0.2rem; }
-h2, h3 { font-weight: 650; letter-spacing: -0.01em; }
-h3 { margin-top: 1.4rem; }
+.block-container { padding-top: 2rem; padding-bottom: 3rem; max-width: 1240px; }
+h1 { font-weight: 600; font-size: 1.65rem; letter-spacing: 0; margin-bottom: 0.15rem; color: #111827; }
+h2, h3 { font-weight: 600; letter-spacing: 0; color: #111827; }
+h3 { font-size: 1.1rem; margin-top: 1.2rem; }
+#MainMenu, footer { visibility: hidden; }
 
-/* summary cards and containers */
-[data-testid="stMetric"] {
-  background: #FFFFFF; border: 1px solid #D9E2E6; border-radius: 14px;
-  padding: 0.9rem 1.1rem; box-shadow: 0 1px 2px rgba(16, 42, 54, 0.04);
-}
-[data-testid="stMetricLabel"] p { color: #5B6F7B; font-size: 0.78rem; font-weight: 600;
-  text-transform: uppercase; letter-spacing: 0.04em; white-space: normal; overflow: visible; }
+/* summary figures: flat, hairline border, no shadow */
+[data-testid="stMetric"] { background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 6px; padding: 0.75rem 1rem; }
+[data-testid="stMetricLabel"] p { color: #6B7280; font-size: 0.78rem; font-weight: 500; white-space: normal; overflow: visible; }
 [data-testid="stMetricLabel"] { overflow: visible; }
-[data-testid="stMetricValue"] { font-weight: 750; letter-spacing: -0.02em;
-  font-size: clamp(1.35rem, 2.1vw, 2rem); overflow: visible; }
+[data-testid="stMetricValue"] { font-weight: 600; font-size: clamp(1.3rem, 2vw, 1.8rem); overflow: visible; }
 [data-testid="stMetricValue"] > div { overflow: visible; text-overflow: clip; }
-[data-testid="stDataFrame"] { border: 1px solid #D9E2E6; border-radius: 12px; overflow: hidden; }
-[data-testid="stTextArea"] textarea { font-size: 0.95rem; line-height: 1.5; }
-.stButton > button, .stDownloadButton > button { border-radius: 10px; font-weight: 600; }
+[data-testid="stDataFrame"] { border: 1px solid #E5E7EB; border-radius: 6px; overflow: hidden; }
+[data-testid="stTextArea"] textarea { font-size: 0.92rem; line-height: 1.55; }
+.stButton > button, .stDownloadButton > button, [data-testid="stFormSubmitButton"] > button {
+  border-radius: 5px; font-weight: 500; }
+[data-testid="stForm"], [data-testid="stVerticalBlockBorderWrapper"] { border-color: #E5E7EB; border-radius: 6px; }
+[data-baseweb="tab-list"] { gap: 0.25rem; border-bottom: 1px solid #E5E7EB; }
+[data-baseweb="tab"] { font-weight: 500; }
 
-/* status pills */
-.pill { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.22rem 0.8rem;
-  border-radius: 999px; font-size: 0.8rem; font-weight: 650; line-height: 1.5;
-  border: 1px solid transparent; margin: 0 0.4rem 0.4rem 0; white-space: nowrap; }
-.pill-ok      { background: #E4F6EC; color: #0B6B45; border-color: #BFE6D1; }
-.pill-info    { background: #E3F1FA; color: #0B5A86; border-color: #BCDDF0; }
-.pill-warn    { background: #FFF1D6; color: #8A5300; border-color: #F3D79A; }
-.pill-danger  { background: #FDE5E5; color: #A11D1D; border-color: #F4BFBF; }
-.pill-neutral { background: #EDF1F3; color: #43555F; border-color: #D9E2E6; }
+/* labels (kept as small neutral tags, not coloured pills) */
+.pill { display: inline-block; padding: 0.1rem 0.55rem; border-radius: 4px; font-size: 0.78rem;
+  font-weight: 500; line-height: 1.5; border: 1px solid #D1D5DB; margin: 0 0.4rem 0.4rem 0; white-space: nowrap; }
+.pill-ok      { background: #F0F7F2; color: #1F5D3A; border-color: #C9DFD0; }
+.pill-info    { background: #F3F4F6; color: #374151; border-color: #D1D5DB; }
+.pill-warn    { background: #FBF5E8; color: #7A5410; border-color: #E8D9B5; }
+.pill-danger  { background: #FBEFEF; color: #8F2A2A; border-color: #EBCACA; }
+.pill-neutral { background: #F3F4F6; color: #4B5563; border-color: #E5E7EB; }
 
-/* sidebar brand */
-.brand { display: flex; align-items: center; gap: 0.7rem; margin: 0.2rem 0 1.2rem 0; }
-.brand-mark { width: 2.4rem; height: 2.4rem; border-radius: 0.7rem; display: grid; place-items: center;
-  background: linear-gradient(135deg, #14B8A6, #0F766E); font-size: 1.3rem; }
-.brand-name { font-weight: 750; font-size: 1.1rem; letter-spacing: -0.01em; line-height: 1.1; }
-.brand-sub { font-size: 0.74rem; opacity: 0.75; }
-[data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3 { font-size: 0.78rem; text-transform: uppercase;
-  letter-spacing: 0.08em; opacity: 0.7; font-weight: 700; margin-top: 1.1rem; }
+/* sidebar wordmark */
+.brand { margin: 0.2rem 0 1.1rem 0; padding-bottom: 0.9rem; border-bottom: 1px solid #E5E7EB; }
+.brand-name { font-weight: 700; font-size: 1.05rem; color: #1F3A5F; line-height: 1.2; }
+.brand-sub { font-size: 0.74rem; color: #6B7280; margin-top: 0.1rem; }
 
 /* page subtitle */
-.page-sub { font-size: 1rem; color: #5B6F7B; margin: 0 0 0.8rem 0; }
+.page-sub { font-size: 0.95rem; color: #6B7280; margin: 0 0 0.6rem 0; }
 
-/* case stepper */
-.stepper { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.2rem 0 0.8rem 0; }
-.step { padding: 0.2rem 0.75rem; border-radius: 999px; font-size: 0.78rem; font-weight: 650;
-  border: 1px solid #D9E2E6; background: #EDF1F3; color: #6B7C86; }
-.step-done { background: #E4F6EC; color: #0B6B45; border-color: #BFE6D1; }
-.step-current { background: #E3F1FA; color: #0B5A86; border-color: #7FB8DA; box-shadow: 0 0 0 2px #E3F1FA; }
-.step-todo { background: #F6F8F9; color: #8A99A2; }
-.step-stopped { background: #FDE5E5; color: #A11D1D; border-color: #F4BFBF; }
+/* case progress: plain text steps */
+.stepper { display: flex; flex-wrap: wrap; gap: 0.3rem 1.1rem; margin: 0.2rem 0 0.8rem 0;
+  padding-bottom: 0.6rem; border-bottom: 1px solid #F3F4F6; }
+.step { font-size: 0.82rem; font-weight: 500; color: #9CA3AF; }
+.step-done { color: #1F5D3A; }
+.step-current { color: #1F3A5F; font-weight: 700; }
+.step-todo { color: #9CA3AF; }
+.step-stopped { color: #8F2A2A; }
 </style>
 """
 
@@ -132,9 +127,8 @@ def show_stepper(status: str | None) -> None:
 
 def brand() -> None:
     st.markdown(
-        '<div class="brand"><div class="brand-mark">🛡️</div><div>'
-        '<div class="brand-name">SentinelTrace</div>'
-        '<div class="brand-sub">AML · KYC investigation copilot</div></div></div>',
+        '<div class="brand"><div class="brand-name">SentinelTrace</div>'
+        '<div class="brand-sub">AML and KYC investigations</div></div>',
         unsafe_allow_html=True,
     )
 
@@ -154,7 +148,7 @@ ROLE_LABEL = {"investigator": "Investigator", "compliance_officer": "Compliance 
 
 STATUS_LABEL = {
     None: "No draft yet",
-    "pending_officer_approval": "Awaiting officer",
+    "pending_officer_approval": "Awaiting officer review",
     "approved": "Approved",
     "rejected": "Rejected",
     "filed": "Filed",
@@ -178,13 +172,3 @@ ACTION_LABEL = {
 }
 
 SEVERITY_TONE = {"high": "danger", "medium": "warn", "low": "info"}
-
-LAYER_LABEL = {
-    "L1": "L1 Gateway",
-    "L2": "L2 Input",
-    "L3": "L3 Retrieval",
-    "L4": "L4 Model",
-    "L5": "L5 Agents",
-    "L6": "L6 Output",
-    "L7": "L7 Audit",
-}

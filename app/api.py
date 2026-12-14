@@ -4,8 +4,9 @@ The API only wraps existing code: ``InvestigationPipeline`` drafts, ``SARAssista
 It never calls a model itself (all LLM calls stay in ``app/llm_router.py``).
 
 Auth: ``Authorization: Bearer <JWT>`` signed HS256 with ``API_TOKEN_SECRET``. Claims: ``sub`` (user id),
-``role`` (``analyst`` or ``officer``), ``exp``. ``POST /auth/mock-token`` is a stand-in for an OIDC
-issuer and exists only when ``MOCK_OIDC_ENABLED=true``.
+``role`` (``analyst`` or ``officer``), ``exp``. ``POST /auth/login`` (user name and password against hashed
+demo accounts, role decided here from ``COMPLIANCE_OFFICERS``) and ``POST /auth/mock-token`` (tests only) are
+stand-ins for an OIDC issuer and exist only when ``MOCK_OIDC_ENABLED=true``.
 
 "Filing" records the case as filed internally. It never submits anything to a regulator and never
 touches an account (CLAUDE.md: no auto-filing, no freezes).
@@ -35,6 +36,7 @@ from app.agents.pipeline import PipelineResult
 from app.aml_engine import DATA_DIR, AMLReport, analyze
 from app.guardrails.startup import run_startup_checks
 from app.audit import audit_span, case_trail, configure_from_env
+from app.demo_users import DemoUsers
 from app.guardrails.l3_rag import AccountAssignments
 from app.guardrails.middleware import GatewayState, RateLimiter
 from app.guardrails.prd_registry import PRD_CONTROLS
@@ -84,6 +86,14 @@ class DecisionRequest(BaseModel):
 class MockTokenRequest(BaseModel):
     user_id: str = Field(pattern=USER_PATTERN)
     role: str = Field(pattern=r"^(analyst|officer)$")
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=200)
+
+
+LOGIN_ATTEMPTS_PER_MIN = 8
 
 
 class CaseStore:
@@ -150,6 +160,7 @@ def create_app(
     mock_issuer: bool | None = None,
     assignments: AccountAssignments | None = None,
     rate_limit_per_min: int | None = None,
+    demo_users: DemoUsers | None = None,
 ) -> FastAPI:
     secret = secret if secret is not None else os.getenv("API_TOKEN_SECRET", "")
     if len(secret) < MIN_SECRET_LEN:
@@ -163,6 +174,7 @@ def create_app(
     if rate_limit_per_min is None:
         rate_limit_per_min = int(os.getenv("API_RATE_LIMIT_PER_MIN", "") or DEFAULT_RATE_LIMIT_PER_MIN)
     limiter = RateLimiter(rate_limit_per_min, 60.0, time.time)
+    login_limiter = RateLimiter(LOGIN_ATTEMPTS_PER_MIN, 60.0, time.time)
     if pipeline is None:
         configure_from_env()  # audit spans to AUDIT_SPAN_FILE or OTLP
         pipeline = InvestigationPipeline(router=LLMRouter(), officers=officers, guard_state=GatewayState())
@@ -247,6 +259,26 @@ def create_app(
         return {"status": "ok"}
 
     if mock_issuer:
+        users_db = demo_users if demo_users is not None else DemoUsers()
+
+        @app.post("/auth/login")
+        def login(body: LoginRequest, request: Request) -> dict[str, Any]:
+            """Demo sign-in. The role comes from COMPLIANCE_OFFICERS, never from the caller."""
+            source = request.client.host if request.client else "unknown"
+            if not login_limiter.allow(f"{source}|{body.username.lower()}"):
+                raise HTTPException(429, "too many sign-in attempts, wait a minute", headers={"Retry-After": "60"})
+            found = users_db.authenticate(body.username, body.password)
+            if found is None:
+                raise HTTPException(401, "Incorrect user name or password")
+            role = "officer" if found["username"] in officers else "analyst"
+            return {
+                "access_token": issue_token(secret, found["username"], role),
+                "token_type": "bearer",
+                "expires_in": TOKEN_TTL_S,
+                "user_id": found["username"],
+                "display_name": found["display_name"],
+                "role": role,
+            }
 
         @app.post("/auth/mock-token")
         def mock_token(body: MockTokenRequest) -> dict[str, Any]:

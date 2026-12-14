@@ -1,4 +1,6 @@
-"""FR-08 review screen (Streamlit AppTest) driven through the real API. Offline: fake router, seeded ledger."""
+"""FR-08 review screen (Streamlit AppTest) driven through the real API and the sign-in page.
+
+Offline: fake router, seeded ledger, a throwaway SQLite user database."""
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,12 +12,14 @@ from streamlit.testing.v1 import AppTest
 
 from app.agents import InvestigationPipeline
 from app.api import create_app
+from app.demo_users import DemoUsers
 from app.guardrails.middleware import GatewayState
 from ui.api_client import ApiClient
 
 UI = Path(__file__).resolve().parent.parent / "ui" / "streamlit_app.py"
 SECRET = "ui-test-secret-at-least-32-chars-long"
 OFFICER = "officer-1"
+PASSWORD = "Test-Only-Pass-1"  # synthetic test credential
 NARRATIVE = (
     "Who: account ACC-9042 held by the customer. "
     "What: four cash deposits of $9,800.00 (T001, T002, T003, T004) totalling $39,200.00, "
@@ -38,17 +42,40 @@ def api(tmp_path):
         officers=frozenset({OFFICER}),
         guard_state=GatewayState(audit_path=tmp_path / "audit.jsonl"),
     )
+    users = DemoUsers.seed(
+        tmp_path / "users.db",
+        [("analyst-1", "Test Analyst"), ("analyst-2", "Other Analyst"), (OFFICER, "Test Officer")],
+        PASSWORD,
+    )
     return TestClient(
-        create_app(secret=SECRET, officers=frozenset({OFFICER}), pipeline=pipeline, mock_issuer=True)
+        create_app(
+            secret=SECRET, officers=frozenset({OFFICER}), pipeline=pipeline, mock_issuer=True, demo_users=users
+        )
     )
 
 
-@pytest.fixture
-def app(api):
+def open_app(api):
     at = AppTest.from_file(str(UI), default_timeout=60)
     at.session_state["api_client"] = ApiClient(http=api)
     at.run()
     return at
+
+
+def sign_in(at, user, password=PASSWORD):
+    at.text_input[0].set_value(user)
+    at.text_input[1].set_value(password)
+    click(at, "Sign in")
+    return at
+
+
+@pytest.fixture
+def app(api):
+    return sign_in(open_app(api), "analyst-1")
+
+
+@pytest.fixture
+def officer_app(api):
+    return sign_in(open_app(api), OFFICER)
 
 
 def draft_9042(at):
@@ -58,7 +85,7 @@ def draft_9042(at):
 
 
 def click(at, label):
-    next(b for b in at.button if b.label == label).click()
+    next(b for b in at.button if b.label == label or b.label == label).click()
     at.run()
 
 
@@ -66,14 +93,42 @@ def text(at):
     return " ".join(e.value for e in at.text)
 
 
-def test_review_screen_renders_tabs_from_api_data(app):
+def test_sign_in_page_is_shown_first_with_no_id_boxes_or_data(api):
+    at = open_app(api)
+    assert not at.exception
+    assert at.title[0].value == "AML/KYC Investigation Assistant"
+    assert [t.label for t in at.text_input] == ["User name", "Password"]
+    assert at.text_input[1].proto.type == 1  # TextInput.PASSWORD
+    assert not at.tabs and not at.dataframe and not at.sidebar.text_input
+
+
+@pytest.mark.parametrize("user,password", [("analyst-1", "wrong"), ("nobody", PASSWORD)])
+def test_bad_credentials_show_one_generic_message(api, user, password):
+    at = sign_in(open_app(api), user, password)
+    assert [e.value for e in at.error] == ["Incorrect user name or password"]
+    assert not at.tabs
+
+
+def test_sign_in_shows_name_and_role_and_the_four_tabs(app):
     assert not app.exception
-    assert app.title[0].value == "AML/KYC Investigation Assistant"
     assert [t.label for t in app.tabs] == [
-        "Findings", "Sanctions screening", "SAR drafts", "Customer onboarding (KYC)", "Guardrails",
+        "Findings", "Sanctions screening", "SAR drafts", "Customer onboarding (KYC)",
     ]
-    assert any(b.label == "Investigate and draft SAR" for b in app.button)
-    assert "ACC-9042" in app.selectbox[0].options
+    side = " ".join(m.value for m in app.sidebar.markdown) + " ".join(c.value for c in app.sidebar.caption)
+    assert "Test Analyst" in side and "Analyst" in side and "analyst-1" in side
+    assert any(b.label == "Sign out" for b in app.sidebar.button)
+    assert "Guardrails" not in " ".join(t.label for t in app.tabs)
+
+
+def test_officer_sees_the_officer_role_from_the_server(officer_app):
+    side = " ".join(c.value for c in officer_app.sidebar.caption)
+    assert "Compliance Officer" in side
+
+
+def test_sign_out_returns_to_the_sign_in_page(app):
+    next(b for b in app.sidebar.button if b.label == "Sign out").click()
+    app.run()
+    assert not app.tabs and [t.label for t in app.text_input] == ["User name", "Password"]
 
 
 def test_screen_reports_when_the_api_is_unreachable():
@@ -85,8 +140,21 @@ def test_screen_reports_when_the_api_is_unreachable():
         http=httpx.Client(base_url="http://api.invalid", transport=httpx.MockTransport(refuse))
     )
     at.run()
+    sign_in(at, "analyst-1")
     assert not at.exception
-    assert any("API unavailable" in e.value for e in at.error)
+    assert any("not reachable" in e.value for e in at.error)
+
+
+def test_expired_session_returns_to_sign_in_with_a_notice(api):
+    at = sign_in(open_app(api), "analyst-1")
+    at.session_state["api_client"].token = "not-a-valid-token"
+    at.run()
+    assert not at.tabs and any("session has ended" in i.value for i in at.info)
+
+
+def test_review_screen_lists_the_flagged_account(app):
+    assert any(b.label == "Investigate and draft SAR" for b in app.button)
+    assert "ACC-9042" in app.selectbox[0].options
 
 
 def test_draft_shows_ai_label_hitl_flag_and_5ws_as_plain_text(app):
@@ -96,25 +164,24 @@ def test_draft_shows_ai_label_hitl_flag_and_5ws_as_plain_text(app):
     shown = text(app)
     for label in ("Who:", "What:", "When:", "Where:", "Why:"):
         assert label in shown
-    assert "T001" in " ".join(c.value for c in app.caption) and "AI-generated" in " ".join(
-        c.value for c in app.caption
-    )
+    captions = " ".join(c.value for c in app.caption)
+    assert "T001" in captions and "AI-generated" in captions
     assert app.json[0].value.find('"requires_compliance_hitl": true') >= 0
 
 
-def test_analyst_cannot_approve_from_the_ui(app):
+def test_analyst_has_no_approve_button_and_the_api_would_refuse_anyway(app, api):
     draft_9042(app)
-    app.sidebar.text_input[1].set_value("intruder")
-    app.run()
-    click(app, "Approve")
-    assert any("403" in e.value for e in app.error)
-    assert not any(b.label == "Record as filed (internal)" for b in app.button)
+    assert not {"Approve", "Reject", "Record as filed (internal)"} & {b.label for b in app.button}
+    analyst_token = app.session_state["api_client"].token
+    case_id = app.session_state["api_client"].list_cases()[0]["case_id"]
+    r = api.post(f"/cases/{case_id}/approve", headers={"Authorization": f"Bearer {analyst_token}"})
+    assert r.status_code == 403
 
 
-def test_officer_edit_approve_file_flow(app, api):
-    draft_9042(app)
-    app.sidebar.text_input[1].set_value(OFFICER)
-    app.run()
+def test_officer_edit_approve_file_flow(api):
+    analyst = sign_in(open_app(api), "analyst-1")
+    draft_9042(analyst)
+    app = sign_in(open_app(api), OFFICER)
 
     next(t for t in app.toggle if t.label.startswith("Edit narrative")).set_value(True)
     app.run()
@@ -137,8 +204,7 @@ def test_officer_edit_approve_file_flow(app, api):
     assert any("Nothing was sent to a regulator" in i.value for i in app.info)
     assert any(d.label == "Export approved SAR" for d in app.get("download_button"))
 
-    token = api.post("/auth/mock-token", json={"user_id": OFFICER, "role": "officer"}).json()["access_token"]
-    case = api.get("/cases", headers={"Authorization": f"Bearer {token}"}).json()[0]
+    case = app.session_state["api_client"].list_cases()[0]
     assert case["filed"] is True and case["submitted_to_regulator"] is False
 
 
@@ -163,6 +229,12 @@ def test_ui_does_not_import_the_pipeline_or_a_model():
         assert forbidden not in source
 
 
+def test_ui_has_no_guardrails_tab_and_no_role_picker():
+    source = UI.read_text(encoding="utf-8")
+    assert "render_guardrails" not in source and "Guardrails" not in source
+    assert "mock-token" not in (UI.parent / "api_client.py").read_text(encoding="utf-8")
+
+
 def test_kyc_tab_screens_an_alias_customer_and_shows_an_alert(app):
     tab_fields = {t.label: t for t in app.text_input}
     tab_fields["Full name"].set_value("Ilse M. Kantor")
@@ -181,12 +253,9 @@ def test_kyc_tab_has_no_government_id_number_field(app):
         assert forbidden not in labels
 
 
-def test_analyst_mode_hides_approve_and_reject_and_shows_the_pill(app):
+def test_analyst_view_shows_waiting_message(app):
     draft_9042(app)
     assert not app.exception
-    labels = {b.label for b in app.button}
-    assert "Approve" not in labels and "Reject" not in labels
-    assert any("Analyst mode" in m.value for m in app.sidebar.markdown)
     assert any("Waiting for a Compliance Officer" in c.value for c in app.caption)
 
 
@@ -196,10 +265,9 @@ def test_case_stepper_marks_the_drafted_step_done_and_review_current(app):
     assert "\u2713 Drafted" in stepper and "step-current" in stepper
 
 
-def test_erase_is_disabled_until_the_box_is_ticked(app):
-    draft_9042(app)
-    app.sidebar.text_input[1].set_value(OFFICER)
-    app.run()
+def test_erase_is_disabled_until_the_box_is_ticked(api):
+    draft_9042(sign_in(open_app(api), "analyst-1"))
+    app = sign_in(open_app(api), OFFICER)
     erase = next(b for b in app.button if b.label == "Erase case data")
     assert erase.disabled
     next(c for c in app.checkbox if c.label == "I understand this cannot be undone").check()
@@ -212,10 +280,9 @@ def test_erase_is_disabled_until_the_box_is_ticked(app):
     assert any("No cases yet" in i.value for i in app.info)
 
 
-def test_officer_edit_with_a_test_pan_is_refused_and_never_rendered(app):
-    draft_9042(app)
-    app.sidebar.text_input[1].set_value(OFFICER)
-    app.run()
+def test_officer_edit_with_a_test_pan_is_refused_and_never_rendered(api):
+    draft_9042(sign_in(open_app(api), "analyst-1"))
+    app = sign_in(open_app(api), OFFICER)
     next(t for t in app.toggle if t.label.startswith("Edit narrative")).set_value(True)
     app.run()
     pan = " ".join(["4111"] + ["1111"] * 3)  # Luhn-valid test value, assembled at runtime
@@ -227,31 +294,6 @@ def test_officer_edit_with_a_test_pan_is_refused_and_never_rendered(app):
         [text(app)] + [m.value for m in app.markdown] + [c.value for c in app.caption] + [e.value for e in app.error]
     )
     assert "4111" not in everything
-
-
-def test_guardrails_tab_lists_p01_to_p24_and_the_controls_metric(app):
-    assert not app.exception
-    metrics = {m.label: m.value for m in app.metric}
-    assert metrics["Controls"] == "24"
-    table = next(d.value for d in app.dataframe if "Also enforced by" in d.value.columns)
-    assert list(table["ID"]) == [f"P{n:02d}" for n in range(1, 25)]
-
-
-def test_guardrails_tab_shows_a_message_when_the_api_errors():
-    def handler(request):
-        if request.url.path == "/auth/mock-token":
-            return httpx.Response(200, json={"access_token": "t", "expires_in": 600})
-        if request.url.path == "/guardrails":
-            return httpx.Response(500, json={"detail": "boom"})
-        return httpx.Response(200, json=[])
-
-    at = AppTest.from_file(str(UI), default_timeout=60)
-    at.session_state["api_client"] = ApiClient(
-        http=httpx.Client(base_url="http://api.invalid", transport=httpx.MockTransport(handler))
-    )
-    at.run()
-    assert not at.exception
-    assert any("Guardrail status unavailable" in w.value for w in at.warning)
 
 
 def test_account_filter_narrows_the_findings_table(app):

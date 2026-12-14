@@ -58,7 +58,7 @@ Status values: **Done** (built and covered by offline tests), **Partial** (built
 | FR-10 | 3-agent pipeline: TxnAnalyzer, SanctionsScreen, SARDrafter | End-to-end draft in under 3 minutes | Done (LangGraph); live timing open | `app/agents/` |
 | FR-11 | Onboarding (KYC) screening of name with aliases, address, photo and document, each on its own; flag alternate identities | Exact or alias names return `exact` or `alias`; a watchlist address under another name still alerts; the document never alerts on its own; mobile stored masked only | Done (in-memory store) | `app/kyc_screening.py`, `/onboarding/*` |
 | FR-12 | Image (face) screening through the router and guardrails, off by default (`IMAGE_SCREENING_ENABLED=true`) | Low-confidence or non-JSON answers return `inconclusive`; a provider failure returns `unavailable`; no name, address or mobile in the prompt | Partial: coded and tested with a fake router; not validated on a real model | `app/kyc_image.py` |
-| FR-13 | **New.** Guardrail status view: list the 24 controls, where each is enforced, and the startup check results | `GET /guardrails` (authenticated) returns 24 controls and startup checks; the UI shows them in a Guardrails tab; no secrets or prompt text | Done | `app/api.py`, `ui/streamlit_app.py` |
+| FR-13 | **New.** Guardrail status view: list the 24 controls, where each is enforced, and the startup check results | `GET /guardrails` (authenticated) returns 24 controls and startup checks; the UI does not show them (end users do not need them; operators use the API route); no secrets or prompt text | Done | `app/api.py` |
 | FR-14 | **New.** Account assignment (ReBAC, control 9): analysts see and draft only for accounts assigned to them | With `ACCOUNT_ASSIGNMENTS_FILE` set, an analyst sees only assigned accounts in findings, screening and transactions, and drafting on an unassigned account returns 403. Officers see all. With no file, all accounts are visible (development default, reported in the guardrail view) | Done | `app/api.py`, `guardrails/l3_rag.py` |
 
 ## 5. Technology stack
@@ -100,12 +100,12 @@ Status values: **Done** (built and covered by offline tests), **Partial** (built
 
 ## 8. UI requirements (Streamlit)
 
-- **Layout:** a page header with a one-line purpose and a synthetic-data notice. A sidebar holds identity (analyst ID, officer ID), the current mode (Analyst or Officer) and API status.
-- **Tabs, in order:** Findings · Sanctions screening · SAR drafts · Customer onboarding (KYC) · Guardrails.
+- **Layout:** a page header with a one-line purpose and a synthetic-data notice. Users sign in on a sign-in page with a user name and password (accounts in a SQLite database, passwords hashed). The API decides the role; the browser never chooses it. After sign-in the sidebar shows the user's name, role and a Sign out button.
+- **Tabs, in order:** Findings · Sanctions screening · SAR drafts · Customer onboarding (KYC). There is no Guardrails tab.
 - **Findings:** summary cards (flagged accounts, findings, high severity, screening hits), an account filter, a findings table with first and last timestamps, and masked transactions in a collapsed section.
 - **SAR drafts:** a case list grouped by status with a progress line (Drafted, Officer review, Approved, Filed). Narratives are shown as plain text with cited txn_ids, provider, AI label and HITL flag. Officer actions appear only where they apply. Erase needs an explicit confirmation.
 - **KYC:** a grouped intake form with no government ID number field, one result card per attribute, and officer clear or escalate.
-- **Guardrails:** the 24 controls by layer with how each is enforced, the startup checks, and whether account assignment is configured.
+- **Sign-in:** one page with user name and password, one generic error for any bad login, a rate limit on attempts, and a notice when a session has ended. Demo accounts are synthetic and the mock issuer is off unless `MOCK_OIDC_ENABLED=true`.
 - **Safety:** model text is never rendered as HTML; the only HTML comes from `ui/theme.py`, which escapes its text.
 
 ## 9. Data

@@ -5,8 +5,9 @@ Run from the repo root (API first):
     streamlit run ui/streamlit_app.py
 
 The UI is a client of the FastAPI service (ui/api_client.py). It never calls a model, the
-pipeline, or the ledger directly. All text is shown as plain text (no unsafe HTML), so model
-output cannot inject markup (#22). The only HTML rendered comes from ui/theme.py (escaped, fixed tones).
+pipeline, or the ledger directly. Users sign in with a user name and password; the API decides the
+role and the UI only shows what that role may do. All text is shown as plain text (no unsafe HTML), so
+model output cannot inject markup (#22). The only HTML rendered comes from ui/theme.py (escaped, fixed tones).
 """
 
 import sys
@@ -23,21 +24,20 @@ import streamlit as st  # noqa: E402
 from ui import theme  # noqa: E402
 from ui.api_client import ApiClient, ApiError  # noqa: E402
 
+APP_TITLE = "AML/KYC Investigation Assistant"
 SECTION_LABELS = {"who": "Who", "what": "What", "when": "When", "where": "Where", "why": "Why"}
 DOCUMENT_TYPES = ["national_id", "passport", "driving_licence", "utility_bill", "other"]  # type only, never a number
 KYC_STATUSES = ["pending", "verified", "expired"]
-TABS = ["Findings", "Sanctions screening", "SAR drafts", "Customer onboarding (KYC)", "Guardrails"]
+TABS = ["Findings", "Sanctions screening", "SAR drafts", "Customer onboarding (KYC)"]
 ATTRIBUTE_LABELS = {"name": "Name", "address": "Address", "image": "Photo (image)", "document": "Document (context)"}
-
-
-@st.cache_resource
-def default_client() -> ApiClient:
-    return ApiClient()
+ROLE_TEXT = {"analyst": "Analyst", "officer": "Compliance Officer"}
 
 
 def get_client() -> ApiClient:
-    """A client placed in session state wins (used by tests); otherwise the shared HTTP client."""
-    return st.session_state.get("api_client") or default_client()
+    """One client per browser session (it holds that user's token). Tests place theirs in session state."""
+    if "api_client" not in st.session_state:
+        st.session_state["api_client"] = ApiClient()
+    return st.session_state["api_client"]
 
 
 def narrative_text(payload: dict) -> str:
@@ -45,35 +45,61 @@ def narrative_text(payload: dict) -> str:
     return "\n".join(f"{label}: {sections.get(key, '')}" for key, label in SECTION_LABELS.items())
 
 
-def render_sidebar() -> tuple[str, str]:
-    """Identity inputs (analyst first, officer second) and the mode pill. Returns (analyst_id, officer_id)."""
+def sign_out(client: ApiClient, notice: str = "") -> None:
+    client.logout()
+    for key in [k for k in st.session_state if k != "api_client"]:
+        del st.session_state[key]
+    if notice:
+        st.session_state["login_notice"] = notice
+    st.rerun()
+
+
+def render_login(client: ApiClient) -> None:
+    """Sign-in page. The API checks the password and decides the role; nothing here chooses one."""
+    st.title(APP_TITLE)
+    theme.show_subtitle("Sign in to review flagged accounts and suspicious activity reports.")
+    _, centre, _ = st.columns([1, 1.2, 1])
+    with centre:
+        if notice := st.session_state.pop("login_notice", ""):
+            st.info(notice)
+        with st.form("sign-in", border=True):
+            st.markdown("**Sign in**")
+            username = st.text_input("User name", autocomplete="username")
+            password = st.text_input("Password", type="password", autocomplete="current-password")
+            submitted = st.form_submit_button("Sign in", type="primary", use_container_width=True)
+        if submitted:
+            try:
+                client.login(username.strip(), password)
+                st.rerun()
+            except ApiError as exc:
+                st.error(exc.detail if exc.status in (401, 429) else f"Sign-in failed ({exc.status})")
+            except httpx.HTTPError:
+                st.error("The service is not reachable. Check that the API is running and try again.")
+        st.caption("Demo accounts: analyst-1, analyst-2, officer-1, officer-2. Synthetic data only.")
+
+
+def render_sidebar(client: ApiClient) -> None:
     with st.sidebar:
         theme.brand()
-        st.header("Identity")
-        analyst_id = st.text_input("Analyst ID", value="analyst-1")
-        officer_id = st.text_input("Compliance Officer ID", value="")
-        st.caption("Officer actions are accepted only for IDs in COMPLIANCE_OFFICERS on the API.")
-        if officer_id:
-            theme.show_pills(theme.pill("Officer mode", "ok", "\u2713"))
-        else:
-            theme.show_pills(theme.pill("Analyst mode", "info", "\u25cf"))
-        st.header("How it works")
-        st.markdown(
-            "1. Detect typologies and screen counterparties.\n"
-            "2. An analyst drafts a SAR from masked data.\n"
-            "3. A Compliance Officer reviews, edits and approves.\n"
-            "4. The approved SAR is recorded as filed internally."
-        )
-    return analyst_id, officer_id
+        st.markdown(f"**{client.display_name}**")
+        st.caption(f"{ROLE_TEXT.get(client.role, client.role)} \u00b7 {client.user_id}")
+        if st.button("Sign out", key="sign-out", use_container_width=True):
+            sign_out(client)
+        with st.expander("How it works"):
+            st.markdown(
+                "1. Detect typologies and screen counterparties.\n"
+                "2. An analyst drafts a SAR from masked data.\n"
+                "3. A Compliance Officer reviews, edits and approves.\n"
+                "4. The approved SAR is recorded as filed internally."
+            )
 
 
 def render_header() -> None:
-    st.title("AML/KYC Investigation Assistant")
+    st.title(APP_TITLE)
     theme.show_subtitle("Detect, investigate and draft suspicious activity reports with a human in the loop.")
-    theme.show_pills(
-        theme.pill("Synthetic data only", "info"),
-        theme.pill("Identifiers masked before any model call", "ok"),
-        theme.pill("Officer approval required", "warn"),
+    st.caption(
+        "Synthetic data only. Identifiers are masked before any model call. "
+        "A Compliance Officer must approve every report."
     )
 
 
@@ -137,7 +163,7 @@ def render_screening(screening: list[dict]) -> None:
     )
 
 
-def render_sar_tab(client: ApiClient, findings: list[dict], analyst_id: str, officer_id: str) -> None:
+def render_sar_tab(client: ApiClient, findings: list[dict]) -> None:
     accounts = sorted({f["account_id"] for f in findings})
     if not accounts:
         st.info("No flagged accounts, so there is nothing to draft.")
@@ -149,16 +175,15 @@ def render_sar_tab(client: ApiClient, findings: list[dict], analyst_id: str, off
         if go.button("Investigate and draft SAR", type="primary"):
             try:
                 with st.spinner("Running the three-agent pipeline..."):
-                    case = client.create_case(account, analyst_id)
+                    case = client.create_case(account)
                 st.success(f"Case {case['case_id']} drafted via {case['payload']['provider']}. Awaiting approval.")
             except ApiError as exc:
                 st.error(f"Draft rejected ({exc.status}): {exc.detail}")
             except httpx.HTTPError as exc:  # provider failure or timeout; do not echo details
                 st.error(f"Draft failed: {type(exc).__name__}")
 
-    viewer, role = (officer_id, "officer") if officer_id else (analyst_id, "analyst")
     try:
-        cases = client.list_cases(viewer, role)
+        cases = client.list_cases()
     except (ApiError, httpx.HTTPError):
         cases = []
     if not cases:
@@ -168,28 +193,21 @@ def render_sar_tab(client: ApiClient, findings: list[dict], analyst_id: str, off
     for c in cases:
         key = "filed" if c["filed"] else c["payload"]["status"]
         counts[key] = counts.get(key, 0) + 1
-    theme.show_pills(
-        *(
-            theme.pill(f"{theme.STATUS_LABEL.get(k, theme.nice(k))}: {n}", theme.STATUS_TONE.get(k, "neutral"))
-            for k, n in counts.items()
-        )
-    )
+    st.caption(" \u00b7 ".join(f"{theme.STATUS_LABEL.get(k, theme.nice(k))}: {n}" for k, n in counts.items()))
     for case in cases[::-1]:
-        render_case(case, client, officer_id)
+        render_case(case, client)
 
 
-def render_case(case: dict, client: ApiClient, officer_id: str) -> None:
+def render_case(case: dict, client: ApiClient) -> None:
+    officer = client.is_officer
     payload, case_id = case["payload"], case["case_id"]
     status = "filed" if case["filed"] else payload["status"]
     with st.container(border=True):
         st.markdown(f"**Case {case_id}** \u00b7 account {case['account_id']}")
-        theme.show_pills(
-            theme.pill(theme.STATUS_LABEL.get(status, theme.nice(status)), theme.STATUS_TONE.get(status, "neutral")),
-            theme.pill(f"Drafted via {payload['provider']}", "warn" if payload["provider"] != "claude" else "info"),
-        )
+        st.markdown(f"**Status:** {theme.STATUS_LABEL.get(status, theme.nice(status))}")
         theme.show_stepper(status)
         st.caption(
-            f"{case['elapsed_s']} s \u00b7 provider {payload['provider']} \u00b7 drafted by {payload['drafted_by']} \u00b7 "
+            f"Drafted via {payload['provider']} in {case['elapsed_s']} s \u00b7 drafted by {payload['drafted_by']} \u00b7 "
             + " ".join(payload["labels"])
         )
         for key, label in SECTION_LABELS.items():
@@ -204,46 +222,46 @@ def render_case(case: dict, client: ApiClient, officer_id: str) -> None:
                 st.error(f"{exc.status}: {exc.detail}")
 
         if payload["status"] == "pending_officer_approval":
-            if not officer_id:
+            if not officer:
                 st.caption("Waiting for a Compliance Officer to review this draft.")
             else:
                 if st.toggle("Edit narrative (officer)", key=f"edit-on-{case_id}"):
                     st.caption("Edits are re-checked by the guardrails: citations, identifiers and links.")
                     text = st.text_area("Narrative", value=narrative_text(payload), height=220, key=f"text-{case_id}")
                     if st.button("Save edit", key=f"save-{case_id}"):
-                        act(client.edit, case_id, officer_id, text)
+                        act(client.edit, case_id, text)
                 col_a, col_b = st.columns(2)
                 if col_a.button("Approve", key=f"approve-{case_id}", type="primary"):
-                    act(client.approve, case_id, officer_id)
+                    act(client.approve, case_id)
                 if col_b.button("Reject", key=f"reject-{case_id}"):
-                    act(client.reject, case_id, officer_id)
+                    act(client.reject, case_id)
 
         if payload["status"] == "approved":
             if not case["filed"]:
-                if officer_id and st.button("Record as filed (internal)", key=f"file-{case_id}"):
-                    act(client.file, case_id, officer_id)
+                if officer and st.button("Record as filed (internal)", key=f"file-{case_id}"):
+                    act(client.file, case_id)
             else:
                 st.info(f"Filed internally by {case['filed_by']}. Nothing was sent to a regulator.")
-            if officer_id:
+            if officer:
                 try:
                     st.download_button(
                         "Export approved SAR",
-                        data=client.export(case_id, officer_id),
+                        data=client.export(case_id),
                         file_name=f"sar_{case_id}.txt",
                         key=f"export-{case_id}",
                     )
                 except ApiError:
                     pass  # not a listed officer
 
-        if officer_id:
+        if officer:
             with st.expander("Erase case data"):
                 sure = st.checkbox("I understand this cannot be undone", key=f"erase-ok-{case_id}")
                 if st.button("Erase case data", key=f"erase-{case_id}", disabled=not sure):
-                    act(client.erase, case_id, officer_id)
+                    act(client.erase, case_id)
 
         with st.expander("Audit trail"):
             try:
-                events = client.audit(case_id, officer_id or payload["drafted_by"], "officer" if officer_id else "analyst")
+                events = client.audit(case_id)
             except (ApiError, httpx.HTTPError) as exc:
                 st.caption(f"Audit trail unavailable: {exc.detail if isinstance(exc, ApiError) else type(exc).__name__}")
                 events = []
@@ -266,103 +284,46 @@ def render_case(case: dict, client: ApiClient, officer_id: str) -> None:
             else:
                 st.caption("No audit events recorded.")
 
-        with st.expander("Draft JSON (AI label and HITL flag)"):
+        with st.expander("Technical record (AI label and review flag)"):
             st.json(payload)
 
 
-def render_guardrails(client: ApiClient, analyst_id: str) -> None:
-    """Guardrail status from GET /guardrails. Plain text and dataframes only (no st.json)."""
-    st.subheader("Guardrail controls")
-    try:
-        data = client.guardrails(analyst_id)
-    except (ApiError, httpx.HTTPError) as exc:
-        detail = exc.detail if isinstance(exc, ApiError) else type(exc).__name__
-        st.warning(f"Guardrail status unavailable: {detail}")
-        return
-    controls = data.get("controls", [])
-    startup = data.get("startup", {}) or {}
-    checks = startup.get("checks", [])
-    passing = sum(1 for c in checks if c.get("status") == "ok")
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Controls", len(controls))
-    m2.metric("Run on every model call", sum(1 for c in controls if c.get("per_request")))
-    m3.metric("Startup checks passing", f"{passing} of {len(checks)}")
-    m4.metric("Route limit", f"{data.get('rate_limit_per_min', '?')} / min")
-    assigned = str(data.get("account_assignment", ""))
-    theme.show_pills(
-        theme.pill(f"Account assignment: {assigned}", "ok" if assigned == "configured" else "warn"),
-        theme.pill(
-            "Startup guards enforced" if startup.get("enforce") else "Startup guards: warn only",
-            "ok" if startup.get("enforce") else "warn",
-        ),
-        theme.pill(
-            "Image screening on" if data.get("image_screening_enabled") else "Image screening off",
-            "ok" if data.get("image_screening_enabled") else "neutral",
-        ),
-    )
-    st.dataframe(
-        pd.DataFrame(
-            [
-                {
-                    "ID": c["id"],
-                    "Layer": theme.LAYER_LABEL.get(c["layer"], c["layer"]),
-                    "Control": c["name"],
-                    "Phase": theme.nice(str(c["phase"])),
-                    "Every model call": "Yes" if c.get("per_request") else "No",
-                    "Also enforced by": c.get("enforced_by", ""),
-                }
-                for c in controls
-            ]
-        ),
-        width="stretch",
-        hide_index=True,
-    )
-    st.subheader("Startup checks")
-    if checks:
-        st.dataframe(
-            pd.DataFrame(
-                [
-                    {"Control": c["control"], "Check": c["name"], "Status": theme.nice(c["status"]), "Detail": c["detail"]}
-                    for c in checks
-                ]
-            ),
-            width="stretch",
-            hide_index=True,
-        )
-    else:
-        st.caption("No startup checks reported.")
-
-
 def main() -> None:
-    st.set_page_config(page_title="AML/KYC Investigation Assistant", layout="wide")
+    st.set_page_config(page_title=APP_TITLE, layout="wide")
     theme.inject()
-    render_header()
     client = get_client()
-    analyst_id, officer_id = render_sidebar()
+    if not client.signed_in:
+        render_login(client)
+        st.stop()
+    render_sidebar(client)
+    render_header()
 
     try:
-        findings = client.findings(analyst_id)
-        screening = client.screening(analyst_id)
-        transactions = client.transactions(analyst_id)
-    except (ApiError, httpx.HTTPError) as exc:
-        detail = exc.detail if isinstance(exc, ApiError) else type(exc).__name__
-        st.error(f"API unavailable: {detail}")
+        findings = client.findings()
+        screening = client.screening()
+        transactions = client.transactions()
+    except ApiError as exc:
+        if exc.status == 401:
+            sign_out(client, "Your session has ended. Please sign in again.")
+        st.error(f"API unavailable: {exc.detail}")
+        st.stop()
+    except httpx.HTTPError as exc:
+        st.error(f"API unavailable: {type(exc).__name__}")
         st.stop()
 
-    tab_findings, tab_screening, tab_sar, tab_kyc, tab_guardrails = st.tabs(TABS)
+    tab_findings, tab_screening, tab_sar, tab_kyc = st.tabs(TABS)
     with tab_findings:
         render_findings(findings, screening, transactions)
     with tab_screening:
         render_screening(screening)
     with tab_sar:
-        render_sar_tab(client, findings, analyst_id, officer_id)
+        render_sar_tab(client, findings)
     with tab_kyc:
-        render_onboarding(client, analyst_id, officer_id)
-    with tab_guardrails:
-        render_guardrails(client, analyst_id)
+        render_onboarding(client)
 
 
-def render_onboarding(client: ApiClient, analyst_id: str, officer_id: str) -> None:
+def render_onboarding(client: ApiClient) -> None:
+    officer = client.is_officer
     st.subheader("Customer onboarding screening")
     st.caption(
         "Synthetic data only. Name, address, photo and document are screened separately. "
@@ -393,7 +354,7 @@ def render_onboarding(client: ApiClient, analyst_id: str, officer_id: str) -> No
         photo = (photo_file.name, photo_file.getvalue(), photo_file.type) if photo_file else None
         try:
             with st.spinner("Screening..."):
-                st.session_state.kyc_last = client.onboarding_screen(analyst_id, fields, photo)
+                st.session_state.kyc_last = client.onboarding_screen(fields, photo)
         except ApiError as exc:
             st.error(f"Screening rejected ({exc.status}): {exc.detail}")
         except httpx.HTTPError as exc:
@@ -414,8 +375,7 @@ def render_onboarding(client: ApiClient, analyst_id: str, officer_id: str) -> No
     for col, attr in zip(cols, result["attributes"]):
         with col.container(border=True):
             st.markdown(f"**{ATTRIBUTE_LABELS.get(attr['attribute'], attr['attribute'])}**")
-            tone = "danger" if attr["triggers_alert"] else ("ok" if attr["status"] == "no_match" else "neutral")
-            theme.show_pills(theme.pill(theme.nice(attr["status"]), tone))
+            st.markdown(theme.nice(attr["status"]))
             st.caption("Raises an alert" if attr["triggers_alert"] else "No alert from this attribute")
             for m in attr["matches"]:
                 st.text(f"{m['list_name']} ({m['entity_id']})")
@@ -429,29 +389,29 @@ def render_onboarding(client: ApiClient, analyst_id: str, officer_id: str) -> No
     kyc_id = record["id"]
     if record["decision"]:
         st.info(f"Decision: {record['decision']['decision']} by {record['decision']['by']}")
-    elif officer_id and result["alert"]:
+    elif officer and result["alert"]:
         col_a, col_b = st.columns(2)
         if col_a.button("Clear (officer)", key=f"kyc-clear-{kyc_id}"):
-            st.session_state.kyc_last = _decide(client, kyc_id, officer_id, "clear")
+            st.session_state.kyc_last = _decide(client, kyc_id, "clear")
             st.rerun()
         if col_b.button("Escalate (officer)", key=f"kyc-escalate-{kyc_id}"):
-            st.session_state.kyc_last = _decide(client, kyc_id, officer_id, "escalate")
+            st.session_state.kyc_last = _decide(client, kyc_id, "escalate")
             st.rerun()
-    if officer_id:
+    if officer:
         with st.expander("Erase onboarding record"):
             sure = st.checkbox("I understand this cannot be undone", key=f"kyc-erase-ok-{kyc_id}")
             if st.button("Erase onboarding record and photo", key=f"kyc-erase-{kyc_id}", disabled=not sure):
                 try:
-                    client.onboarding_erase(kyc_id, officer_id)
+                    client.onboarding_erase(kyc_id)
                     st.session_state.pop("kyc_last", None)
                     st.rerun()
                 except ApiError as exc:
                     st.error(f"{exc.status}: {exc.detail}")
 
 
-def _decide(client: ApiClient, kyc_id: str, officer_id: str, decision: str) -> dict:
+def _decide(client: ApiClient, kyc_id: str, decision: str) -> dict:
     try:
-        return client.onboarding_decide(kyc_id, officer_id, decision)
+        return client.onboarding_decide(kyc_id, decision)
     except ApiError as exc:
         st.error(f"{exc.status}: {exc.detail}")
         return st.session_state.kyc_last
