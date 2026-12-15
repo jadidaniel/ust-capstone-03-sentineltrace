@@ -41,6 +41,7 @@ from PIL import Image, ImageFilter, ImageStat, UnidentifiedImageError
 
 from app.aml_engine import DATA_DIR, resolve_threshold, similarity
 from app.countries import is_country
+from app.kyc_nlp import address_score, name_score
 from app.guardrails.middleware import _normalize_for_scan, _scrub_card_gov
 
 WATCHLIST_CSV = DATA_DIR / "watchlist_profiles.csv"
@@ -438,12 +439,19 @@ def _normalise_address(text: str) -> str:
 
 
 def _address_score(a: str, b: str) -> float:
+    return _address_match(a, b)[0]
+
+
+def _address_match(a: str, b: str) -> tuple[float, tuple[str, ...]]:
+    """Base score (ratio, token Jaccard) or the NLP component score, whichever is higher, plus its signals."""
     na, nb = _normalise_address(a), _normalise_address(b)
     if not na or not nb:
-        return 0.0
+        return 0.0, ()
     ta, tb = set(na.split()), set(nb.split())
     jaccard = len(ta & tb) / len(ta | tb)
-    return max(similarity(na, nb), jaccard)
+    base = max(similarity(na, nb), jaccard)
+    nlp, signals = address_score(a, b)
+    return (nlp, signals) if nlp > base else (base, ())
 
 
 def screen_name(
@@ -456,11 +464,14 @@ def screen_name(
     matches = []
     for entry in entries:
         candidates = [("primary", entry.primary_name)] + [("alias", a) for a in entry.aliases]
-        best_on, best_text, best = "", "", 0.0
+        best_on, best_text, best, best_signals = "", "", 0.0, ()
         for kind, text in candidates:
-            score = similarity(key, _fold(text))
+            score, signals = similarity(key, _fold(text)), ()
+            nlp, nlp_signals = name_score(full_name, text)  # reorder, initials, suffixes, phonetic spelling
+            if nlp > score:
+                score, signals = nlp, nlp_signals
             if score > best:
-                best_on, best_text, best = kind, text, score
+                best_on, best_text, best, best_signals = kind, text, score, signals
         if best >= threshold:
             matches.append(
                 {
@@ -472,6 +483,7 @@ def screen_name(
                     "score": round(best, 4),
                     # FR-11: any hit through an alias is reported as "alias"; primary-name hits are exact or near
                     "match_type": "alias" if best_on == "alias" else ("exact" if best == 1.0 else "near"),
+                    "signals": list(best_signals),  # NLP techniques that fired; empty for a plain sequence match
                 }
             )
     matches.sort(key=lambda m: m["score"], reverse=True)
@@ -486,11 +498,11 @@ def screen_address(address: str, entries: list[WatchEntry], threshold: float | N
         raise ValueError("address match threshold must be in (0, 1]")
     matches = []
     for entry in entries:
-        best_text, best = "", 0.0
+        best_text, best, best_signals = "", 0.0, ()
         for text in entry.addresses:
-            score = _address_score(address, text)
+            score, signals = _address_match(address, text)
             if score > best:
-                best_text, best = text, score
+                best_text, best, best_signals = text, score, signals
         if best >= limit:
             matches.append(
                 {
@@ -500,6 +512,7 @@ def screen_address(address: str, entries: list[WatchEntry], threshold: float | N
                     "list_status": entry.status,
                     "score": round(best, 4),
                     "match_type": "exact" if best == 1.0 else "near",
+                    "signals": list(best_signals),
                 }
             )
     matches.sort(key=lambda m: m["score"], reverse=True)
@@ -535,6 +548,19 @@ def screen_image(result: dict[str, Any] | None) -> AttributeResult:
     )
 
 
+def _enrich_image(result: AttributeResult, entries: list[WatchEntry]) -> AttributeResult:
+    """Give image matches the same fields as name and address matches (list name, status, score) for the reviewer."""
+    by_id = {e.entity_id: e for e in entries}
+    for m in result.matches:
+        entry = by_id.get(m.get("entity_id", ""))
+        if entry:
+            m.setdefault("list_name", entry.primary_name)
+            m.setdefault("list_status", entry.status)
+        if "score" not in m and "confidence" in m:
+            m["score"] = m["confidence"]
+    return result
+
+
 def screen_profile(
     intake: CustomerIntake,
     entries: list[WatchEntry],
@@ -545,7 +571,7 @@ def screen_profile(
     results = [
         screen_name(intake.full_name, entries),
         screen_address(intake.address, entries),
-        screen_image(image),
+        _enrich_image(screen_image(image), entries),
         screen_document(intake, entries, today),
     ]
     notes = list(intake.notes)  # e.g. a kyc_status changed to expired at validation

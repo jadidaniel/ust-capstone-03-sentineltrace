@@ -254,3 +254,11 @@ def test_refused_review_is_audited_with_error_class_only(report, tmp_path, revie
         assistant.approve(draft, "random-user")
     span = next(s for s in review_spans.get_finished_spans() if s.name == "sar.review")
     assert span.attributes["error.type"] == "SARPermissionError"
+
+
+def test_prompt_names_all_five_parts_and_the_token_cap_leaves_room_for_them():
+    from app.sar_assistant import NARRATIVE_MAX_TOKENS, PROMPT_TEMPLATE
+
+    for label in ("Who:", "What:", "When:", "Where:", "Why:"):
+        assert label in PROMPT_TEMPLATE
+    assert NARRATIVE_MAX_TOKENS >= 1500  # 900 truncated verbose models before When/Where/Why

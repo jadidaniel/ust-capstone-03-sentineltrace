@@ -40,6 +40,7 @@ from app.demo_users import DemoUsers
 from app.guardrails.l3_rag import AccountAssignments
 from app.guardrails.middleware import GatewayState, RateLimiter
 from app.guardrails.prd_registry import PRD_CONTROLS
+from app.kyc_cnn import CnnFaceScreener, FaceEmbedder, TorchFaceEmbedder, combine_image_results
 from app.kyc_image import screen_face
 from app.countries import countries_by_name
 from app.kyc_screening import (
@@ -166,6 +167,7 @@ def create_app(
     assignments: AccountAssignments | None = None,
     rate_limit_per_min: int | None = None,
     demo_users: DemoUsers | None = None,
+    face_embedder: FaceEmbedder | None = None,
 ) -> FastAPI:
     secret = secret if secret is not None else os.getenv("API_TOKEN_SECRET", "")
     if len(secret) < MIN_SECRET_LEN:
@@ -411,6 +413,10 @@ def create_app(
     watchlist = load_watchlist()
     watch_photos = {e.entity_id: (DATA_DIR / e.photo_file).read_bytes() for e in watchlist}
     image_enabled = os.getenv("IMAGE_SCREENING_ENABLED", "").lower() == "true"
+    image_engine = (os.getenv("IMAGE_ENGINE") or "cnn").strip().lower()  # cnn (default) | llm | both
+    if image_engine not in ("cnn", "llm", "both"):
+        raise RuntimeError("IMAGE_ENGINE must be cnn, llm or both")
+    face_screener = CnnFaceScreener(face_embedder or TorchFaceEmbedder(), watchlist, watch_photos)  # loads lazily
     onboarding: dict[str, dict[str, Any]] = {}
     onboarding_lock = threading.Lock()
 
@@ -505,10 +511,15 @@ def create_app(
         kyc_id = f"kyc-{uuid.uuid4().hex[:12]}"
         image = None
         if photo_bytes is not None and image_enabled:
-            image_router = getattr(pipeline.drafter, "router", None) or LLMRouter()
-            image = screen_face(
-                photo_bytes, watchlist, watch_photos, image_router, actor=user.user_id, case_id=kyc_id
-            )
+            cnn_result = llm_result = None
+            if image_engine in ("cnn", "both"):
+                cnn_result = face_screener.screen(sanitize_photo(photo_bytes))
+            if image_engine in ("llm", "both"):  # vision-LLM check goes through the router and the guardrails
+                image_router = getattr(pipeline.drafter, "router", None) or LLMRouter()
+                llm_result = screen_face(
+                    photo_bytes, watchlist, watch_photos, image_router, actor=user.user_id, case_id=kyc_id
+                )
+            image = combine_image_results(cnn_result, llm_result) if cnn_result and llm_result else (cnn_result or llm_result)
         result = screen_profile(intake, watchlist, image=image)
 
         hit_count = sum(len(a.matches) for a in result.attributes)
@@ -575,6 +586,7 @@ def create_app(
             "account_assignment": "configured" if assignments is not None else "not configured (all accounts visible)",
             "rate_limit_per_min": rate_limit_per_min,
             "image_screening_enabled": image_enabled,
+            "image_engine": image_engine,
         }
 
     return app

@@ -569,8 +569,8 @@ def render_onboarding(client: ApiClient) -> None:
             st.markdown(theme.nice(attr["status"]))
             st.caption("Raises an alert" if attr["triggers_alert"] else "No alert from this attribute")
             for m in attr["matches"]:
-                st.text(f"{m['list_name']} ({m['entity_id']})")
-                st.text(f"matched on: {m.get('matched_text', '')} · score {m['score']} · {m.get('match_type', '')}")
+                st.text(f"{m.get('list_name', m.get('entity_id', 'unknown'))} ({m.get('entity_id', '')})")
+                st.text(f"matched on: {m.get('matched_text', '')} · score {m.get('score', m.get('confidence', ''))} · {m.get('match_type', '')}")
             if attr["note"]:
                 st.text(attr["note"])
 

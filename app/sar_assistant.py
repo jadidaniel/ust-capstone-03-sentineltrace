@@ -32,13 +32,15 @@ from app.llm_router import LLMRouter
 from app.sar_schema import missing_sections, parse_5ws
 
 TENANT = "ust-aml"
-NARRATIVE_MAX_TOKENS = 900
+NARRATIVE_MAX_TOKENS = 2000  # 900 cut verbose models off before When/Where/Why
 # Regulatory figures a narrative may quote besides ledger amounts: the $10,000 currency
 # transaction reporting threshold named in data/aml_rules/sar_guidelines.md.
 REFERENCE_AMOUNTS = ("$10,000.00",)
 
 PROMPT_TEMPLATE = (
-    "Draft a SAR narrative in five labelled parts (Who, What, When, Where, Why) for account {account}. "
+    "Draft a SAR narrative in exactly five labelled parts for account {account}, in this order, each starting "
+    "on its own line with its label and a colon: Who: / What: / When: / Where: / Why: . "
+    "Write all five parts; keep each to two or three sentences so the whole narrative stays short. "
     "Use only the transactions and findings in the documents. Cite every fact with its txn_id, "
     "for example T001. Do not include card numbers or personal identifiers."
 )

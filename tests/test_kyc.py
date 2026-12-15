@@ -403,6 +403,7 @@ def test_valid_photo_is_stored_in_memory_and_image_stays_off_by_default(api):
 
 def test_image_screening_runs_only_when_enabled(tmp_path, monkeypatch):
     monkeypatch.setenv("IMAGE_SCREENING_ENABLED", "true")
+    monkeypatch.setenv("IMAGE_ENGINE", "llm")
     router = FakeRouter(image_text=json.dumps({"entity_id": "WL-004", "confidence": 0.97, "reason": "match"}))
     pipeline = InvestigationPipeline(
         router=router, officers=frozenset({OFFICER}), guard_state=GatewayState(audit_path=tmp_path / "a.jsonl")
@@ -712,8 +713,10 @@ def test_poor_quality_photos_are_refused(raw, reason):
 
 def test_watchlist_reference_photos_are_not_quality_checked():
     ref = (DATA_DIR / ENTRIES[0].photo_file).read_bytes()
+    flat = png_bytes(size=(256, 256), colour=(128, 128, 128))  # a flat placeholder tile
     with pytest.raises(KycInputError):
-        sanitize_photo(ref)  # flat placeholder: would fail as a customer upload
+        sanitize_photo(flat)  # would fail as a customer upload
+    assert sanitize_photo(flat, check_quality=False).startswith(b"\x89PNG")  # references skip the quality check
     assert sanitize_photo(ref, check_quality=False).startswith(b"\x89PNG")
     router = VisionRouter(json.dumps({"entity_id": None, "confidence": 0.1}))
     result = screen_face(photo_bytes(), ENTRIES, reference_photos(), router, actor=ANALYST, case_id="kyc-t")
@@ -790,6 +793,7 @@ def test_rejected_screening_span_carries_field_names_and_counts_only(api):
 def test_fr12_image_prompt_through_the_api_carries_no_name_address_or_mobile(tmp_path, monkeypatch):
     """FR-12 acceptance: the model sees images and entity IDs only, whatever the customer typed."""
     monkeypatch.setenv("IMAGE_SCREENING_ENABLED", "true")
+    monkeypatch.setenv("IMAGE_ENGINE", "llm")
     sent = []
 
     class Spy(FakeRouter):

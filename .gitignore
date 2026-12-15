@@ -11,3 +11,4 @@ venv/
 logs/
 data/aml_ledger.db
 data/users.db
+models/
