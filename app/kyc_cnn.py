@@ -151,7 +151,9 @@ class CnnFaceScreener:
                 "status": "match",
                 "triggers_alert": True,
                 "provider": "cnn",
-                "matches": [{"entity_id": entity_id, "confidence": round(best, 4), "match_type": "image"}],
+                "threshold": self.threshold,
+                "matches": [{"entity_id": entity_id, "confidence": round(best, 4), "match_type": "image",
+                             "threshold": self.threshold}],
                 "note": f"CNN face similarity {best:.2f} at or above {self.threshold:.2f}",
             }
         return {"status": "no_match", "triggers_alert": False, "provider": "cnn", "matches": [],

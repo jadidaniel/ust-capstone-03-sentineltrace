@@ -247,9 +247,9 @@ def screen_alias_customer(api):
 def test_kyc_alert_is_a_red_banner_and_the_alerting_attribute_card_is_red(api):
     app = screen_alias_customer(api)
     html = " ".join(m.value for m in app.markdown)
-    assert "alert-banner" in html and "manual review required" in html
-    assert "attr-card attr-alert" in html and "pill-danger" in html
-    assert not any(w.value.startswith("Alert:") for w in app.warning)  # no more amber box
+    assert 'class="alert-banner"' in html and "manual review required" in html
+    assert "attr-alert-marker" in html and "pill-danger" in html
+    assert not any(w.value.startswith("Alert:") for w in app.warning)  # the amber box is gone
 
 
 def test_customer_record_is_a_labelled_card_with_the_masked_mobile_and_no_raw_json(api):
@@ -262,18 +262,14 @@ def test_customer_record_is_a_labelled_card_with_the_masked_mobile_and_no_raw_js
 
 
 # ------------------------------------------------------------------ theme helpers escape their input
-def test_alert_banner_card_and_detail_grid_escape_html():
+def test_alert_banner_and_detail_grid_escape_html():
     bad = "<script>alert(1)</script>"
     for html in (
         theme.alert_banner(bad, bad),
-        theme.attribute_card(bad, bad, True, [bad]),
         theme.detail_card([(bad, bad)]),
     ):
         assert "<script>" not in html and "&lt;script&gt;" in html
 
 
-def test_attribute_card_tone_follows_the_alert_flag_and_blank_values_show_a_dash():
-    assert "attr-alert" in theme.attribute_card("Name", "Match", True, []) and "pill-danger" in theme.attribute_card("Name", "Match", True, [])
-    clear = theme.attribute_card("Name", "No match", False, [])
-    assert "attr-alert" not in clear and "pill-ok" in clear
-    assert "—" in theme.detail_card([("Address", "")])
+def test_blank_values_in_the_detail_card_show_a_dash():
+    assert "\u2014" in theme.detail_card([("Address", "")])

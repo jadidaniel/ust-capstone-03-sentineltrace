@@ -23,10 +23,11 @@ import threading
 import time
 import uuid
 from dataclasses import asdict
-from typing import Annotated, Any
+from datetime import datetime, timezone
+from typing import Annotated, Any, Literal
 
 import jwt
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi import Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -38,7 +39,8 @@ from app.guardrails.startup import run_startup_checks
 from app.audit import audit_span, case_trail, configure_from_env
 from app.demo_users import DemoUsers
 from app.guardrails.l3_rag import AccountAssignments
-from app.guardrails.middleware import GatewayState, RateLimiter
+from app.guardrails.review_text import check_review_text
+from app.guardrails.middleware import GatewayState, GuardrailViolation, RateLimiter
 from app.guardrails.prd_registry import PRD_CONTROLS
 from app.kyc_cnn import CnnFaceScreener, FaceEmbedder, TorchFaceEmbedder, combine_image_results
 from app.kyc_image import screen_face
@@ -87,8 +89,13 @@ class EditRequest(BaseModel):
     narrative: str = Field(min_length=1, max_length=8000)
 
 
+DECISION_REASON_MIN = 10
+DECISION_REASON_MAX = 500
+
+
 class DecisionRequest(BaseModel):
     decision: str = Field(pattern=r"^(clear|escalate)$")
+    reason: str | None = None  # required; checked in the route so errors use the {"field", "reason"} format
 
 
 class MockTokenRequest(BaseModel):
@@ -191,6 +198,12 @@ def _case_view(result: PipelineResult, store: CaseStore) -> dict[str, Any]:
         "submitted_to_regulator": False,  # never automatic; out of scope (PRD)
         "payload": result.payload(),
     }
+
+
+def mask_person_name(name: str) -> str:
+    """'Priya Sample' -> 'P*** S***': enough for an analyst to tell rows apart, no usable name."""
+    parts = [p for p in name.split() if p]
+    return " ".join(p[0] + "***" for p in parts) or "***"
 
 
 def create_app(
@@ -479,6 +492,7 @@ def create_app(
         return {
             "id": rec["id"],
             "owner": rec["owner"],
+            "created": rec.get("created", ""),
             "customer": {
                 "full_name": intake.full_name,
                 "mobile": intake.mobile_masked,  # masked at intake; the raw number is never kept
@@ -493,6 +507,18 @@ def create_app(
             "result": rec["result"].as_dict(),
             "photo_stored": rec["photo"] is not None,
             "decision": rec["decision"],
+        }
+
+    def onboard_summary(rec: dict[str, Any]) -> dict[str, Any]:
+        result = rec["result"]
+        decided = rec["decision"]["decision"] if rec["decision"] else "pending"
+        return {
+            "id": rec["id"],
+            "created": rec["created"],
+            "customer": mask_person_name(rec["intake"].full_name),
+            "alert": bool(result.alert),
+            "attributes": {a.attribute: a.status for a in result.attributes},
+            "decision": decided,
         }
 
     def visible_onboarding(kyc_id: str, user: User) -> dict[str, Any]:
@@ -514,6 +540,17 @@ def create_app(
     def onboarding_meta(_: Auth) -> dict[str, Any]:
         """Static lists for the onboarding form: countries, document types and rules, allowed values."""
         return meta
+
+    @app.get("/onboarding/watchlist-photo/{entity_id}")
+    def watchlist_photo(entity_id: str, _: Auth) -> Response:
+        """Reference photo of one watchlist entity, for the reviewer's side-by-side view.
+
+        The id is looked up in the loaded watchlist only (never used as a path), so anything else is a 404.
+        """
+        photo = watch_photos.get(entity_id)
+        if photo is None:
+            raise HTTPException(404, "watchlist photo not found")
+        return Response(photo, media_type="image/png", headers={"Cache-Control": "private, no-store"})
 
     @app.post("/onboarding/screen", status_code=201)
     def onboarding_screen(
@@ -581,6 +618,7 @@ def create_app(
             rec = {
                 "id": kyc_id,
                 "owner": user.user_id,
+                "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "intake": intake,
                 "photo": photo_bytes,
                 "result": result,
@@ -591,10 +629,27 @@ def create_app(
         return onboard_view(rec)
 
     @app.get("/onboarding")
-    def list_onboarding(user: Auth) -> list[dict[str, Any]]:
+    def list_onboarding(
+        user: Auth,
+        alert: bool | None = Query(None),
+        decision: Literal["pending", "clear", "escalate"] | None = Query(None),
+    ) -> dict[str, Any]:
+        """Summaries of the onboarding records this user may see (officers: all; analysts: their own).
+
+        Only a masked name, per-attribute statuses and the decision state are returned; open one record with
+        ``GET /onboarding/{id}``. ``pending_review`` counts visible alerts with no officer decision yet and
+        ignores the filters.
+        """
         with onboarding_lock:
-            recs = list(onboarding.values())
-        return [onboard_view(r) for r in recs if user.role == "officer" or r["owner"] == user.user_id]
+            recs = [r for r in onboarding.values() if user.role == "officer" or r["owner"] == user.user_id]
+        rows = [onboard_summary(r) for r in recs]
+        rows.sort(key=lambda row: row["created"], reverse=True)
+        pending = sum(1 for row in rows if row["alert"] and row["decision"] == "pending")
+        items = [
+            row for row in rows
+            if (alert is None or row["alert"] is alert) and (decision is None or row["decision"] == decision)
+        ]
+        return {"items": items, "total": len(rows), "pending_review": pending}
 
     @app.get("/onboarding/{kyc_id}")
     def get_onboarding(kyc_id: str, user: Auth) -> dict[str, Any]:
@@ -604,11 +659,26 @@ def create_app(
     def decide_onboarding(kyc_id: str, body: DecisionRequest, officer: Officer) -> dict[str, Any]:
         """Officer decision on an alert. ``clear`` or ``escalate``; neither accepts or rejects the customer."""
         rec = visible_onboarding(kyc_id, officer)
-        with audit_span("kyc.decision", case_id=kyc_id, actor=officer.user_id, decision=body.decision):
+        reason = (body.reason or "").strip()
+        if not reason:
+            raise HTTPException(422, [{"field": "reason", "reason": "a reason is required"}])
+        if not DECISION_REASON_MIN <= len(reason) <= DECISION_REASON_MAX:
+            raise HTTPException(
+                422,
+                [{"field": "reason", "reason": f"must be {DECISION_REASON_MIN} to {DECISION_REASON_MAX} characters"}],
+            )
+        try:
+            check_review_text(reason)  # injection, HTML, control characters, DLP, links: blocks, never masks
+        except GuardrailViolation as exc:
+            raise HTTPException(400, f"guardrail {exc.control_id}: {exc.reason}") from None
+        # The span carries the decision, the officer and the reason length only, never the free text.
+        with audit_span(
+            "kyc.decision", case_id=kyc_id, actor=officer.user_id, decision=body.decision, reason_length=len(reason)
+        ):
             with onboarding_lock:
                 if rec["decision"] is not None:
                     raise HTTPException(409, "decision already recorded")
-                rec["decision"] = {"decision": body.decision, "by": officer.user_id}
+                rec["decision"] = {"decision": body.decision, "by": officer.user_id, "reason": reason}
         return onboard_view(rec)
 
     @app.delete("/onboarding/{kyc_id}")
