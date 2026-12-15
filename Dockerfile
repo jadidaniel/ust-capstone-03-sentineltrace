@@ -12,6 +12,14 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
+# CNN face screening (FR-12): CPU torch, then facenet-pytorch without its pinned old torch (see requirements-cnn.txt;
+# its bare --no-deps line is not valid inside a requirements file). Weights are fetched once at build time, so the
+# running container needs no internet and never downloads anything.
+RUN pip install torch torchvision --extra-index-url https://download.pytorch.org/whl/cpu \
+ && pip install --no-deps facenet-pytorch==2.6.0 tqdm
+COPY scripts/fetch_face_model.py ./scripts/fetch_face_model.py
+RUN python scripts/fetch_face_model.py
+
 COPY app ./app
 COPY ui ./ui
 COPY .streamlit ./.streamlit
