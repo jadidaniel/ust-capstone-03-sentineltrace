@@ -69,6 +69,105 @@ PROFILES: dict[str, dict[str, list[str]]] = {
         "aliases": ["Mirela S. Vance", "M. Stroud-Vance"],
         "addresses": ["12 Juniper Close, Sampleford", "5 Kiln Yard, Testport"],
         "countries": ["XX", "YY"],
+    },    "Teodor Ashgrave Mell": {
+        "aliases": ["T. Ashgrave", "Teo Mell"],
+        "addresses": ["17 Ferrier Walk, Vexmoor"],
+        "countries": ["ZZ"],
+    },
+    "Ruvena Calder Thane": {
+        "aliases": ["R. Calder-Thane"],
+        "addresses": ["2 Sable Rise, Nullbrook"],
+        "countries": ["ZZ"],
+    },
+    "Oskar Brenmoor Field": {
+        "aliases": ["O. Brenmoor", "Oskar B. Field"],
+        "addresses": ["88 Thistle Mews, Vexmoor", "4 Coldharbour Road, Testport"],
+        "countries": ["XX", "ZZ"],
+    },
+    "Dalia Ferrane Sohn": {
+        "aliases": ["D. Ferrane"],
+        "addresses": ["31 Larkfield Court, Nullbrook"],
+        "countries": ["YY"],
+    },
+    "Corvin Hask Almeida": {
+        "aliases": ["C. Hask", "Corvin Almeida-Hask"],
+        "addresses": ["5 Gantry Lane, Fictionville"],
+        "countries": ["ZZ"],
+    },
+    "Lune Westerholt Imports": {
+        "aliases": ["Lune Westerholt Import Co"],
+        "addresses": ["210 Quayside Row, Nullbrook"],
+        "countries": ["ZZ"],
+    },
+    "Mavra Telkin Foundation": {
+        "aliases": ["Telkin Charitable Fund"],
+        "addresses": ["12 Mercy Street, Vexmoor"],
+        "countries": ["XX"],
+    },
+    "Ysolde Harrow Penn": {
+        "aliases": ["Y. Harrow-Penn"],
+        "addresses": ["44 Briarwood Gate, Testport"],
+        "countries": ["YY"],
+    },
+    "Benedek Corrow Lisk": {
+        "aliases": ["B. Corrow", "Ben C. Lisk"],
+        "addresses": ["19 Foundry Steps, Fictionville"],
+        "countries": ["XX"],
+    },
+    "Halcyon Mirrow Dyer": {
+        "aliases": ["H. Mirrow Dyer"],
+        "addresses": ["7 Cinder Court, Sampleford"],
+        "countries": ["ZZ"],
+    },
+    "Anselm Corradine Tovey": {
+        "aliases": ["A. Corradine", "Anselm C. Tovey"],
+        "addresses": ["26 Greyfriar Lane, Nullbrook"],
+        "countries": ["ZZ"],
+    },
+    "Marisol Quenby Adair": {
+        "aliases": ["M. Quenby"],
+        "addresses": ["21 Spindle Row, Vexmoor", "9 Alder Gardens, Testport"],
+        "countries": ["XX", "YY"],
+    },
+    "Garrick Felnor Osei-Lund": {
+        "aliases": ["G. Felnor", "Garrick F. Lund"],
+        "addresses": ["55 Harrowgate Parade, Fictionville"],
+        "countries": ["ZZ"],
+    },
+    "Solvane Tarrick Holdings": {
+        "aliases": ["Solvane Trading Partners"],
+        "addresses": ["808 Marlow Industrial Estate, Nullbrook"],
+        "countries": ["YY"],
+    },
+    "Priya Velzane Okonkwo-Hale": {
+        "aliases": ["P. Velzane"],
+        "addresses": ["3 Hollin Terrace, Testport"],
+        "countries": ["XX"],
+    },
+    "Ferdinand Oakhurst Maddox": {
+        "aliases": ["F. Oakhurst"],
+        "addresses": ["14 Bellweather Drive, Sampleford"],
+        "countries": ["YY"],
+    },
+    "Lysander Quade Imports": {
+        "aliases": ["Quade Import Syndicate"],
+        "addresses": ["72 Tanner's Wharf, Fictionville"],
+        "countries": ["ZZ"],
+    },
+    "Nadezhda Corvelle Strand": {
+        "aliases": ["N. Corvelle", "Nadia Strand"],
+        "addresses": ["90 Ashcombe Rise, Vexmoor"],
+        "countries": ["YY", "ZZ"],
+    },
+    "Ostrava Blythe Cooperative": {
+        "aliases": ["Blythe Cooperative Ltd"],
+        "addresses": ["11 Millrace Yard, Nullbrook"],
+        "countries": ["XX"],
+    },
+    "Emrys Thorncroft Vole": {
+        "aliases": ["E. Thorncroft", "Emrys T. Vole"],
+        "addresses": ["27 Kestrel Hill, Sampleford", "5 Orchard Close, Testport"],
+        "countries": ["XX", "ZZ"],
     },
 }
 

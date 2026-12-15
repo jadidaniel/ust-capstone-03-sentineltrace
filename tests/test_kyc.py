@@ -17,7 +17,7 @@ from app.audit import configure_tracing, reset_tracing
 from app.aml_engine import DATA_DIR
 from app.countries import COUNTRY_CODES, countries_by_name
 from app.guardrails.middleware import GatewayState, aadhaar_ok, iban_ok, luhn_ok
-from app.kyc_image import MATCH_CONFIDENCE, build_content, parse_answer, screen_face
+from app.kyc_image import MATCH_CONFIDENCE, MAX_REFERENCES, build_content, parse_answer, screen_face
 from app.kyc_screening import (
     DOC_RULES,
     DOCUMENT_TYPES,
@@ -85,8 +85,8 @@ def photo_bytes(size=(256, 256), fmt="PNG", pnginfo=None, blur=0) -> bytes:
 
 
 # ------------------------------------------------------------------ watchlist data
-def test_watchlist_has_ten_entities_with_photos_and_aliases():
-    assert len(ENTRIES) == 10
+def test_watchlist_has_thirty_synthetic_entities_with_photos_and_aliases():
+    assert len(ENTRIES) == 30
     assert all((DATA_DIR / e.photo_file).exists() for e in ENTRIES)
     ilse = next(e for e in ENTRIES if e.primary_name == "Ilse Marrow Kantor")
     assert len(ilse.aliases) == 2 and len(ilse.countries) == 2  # several identities
@@ -302,7 +302,7 @@ def test_screen_face_match_raises_alert_and_sends_no_personal_data():
     assert result["triggers_alert"] is True and result["matches"][0]["entity_id"] == "WL-002"
     sent = router.sent[0]
     blocks = sent[0]["content"]
-    assert sum(b["type"] == "image" for b in blocks) == 1 + len(ENTRIES)  # customer + each reference
+    assert sum(b["type"] == "image" for b in blocks) == 1 + min(len(ENTRIES), MAX_REFERENCES)  # customer + capped references
     text = " ".join(b.get("text", "") for b in blocks)
     assert "Priya" not in text and "Test Street" not in text and "WL-002" in text
 
