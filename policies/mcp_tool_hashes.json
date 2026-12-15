@@ -1,0 +1,30 @@
+{
+  "servers": {
+    "aml_policies": {
+      "append_file": "7e6b1c182d61944e6af77a658202c256f243a925f304670888ca7a50af02cadc",
+      "copy_file": "b8f30ef1b0ec278e32d81adad4fcc2110a35098e81ce43b93445dacf4618a00e",
+      "create_directory": "3f985f45ed7fd603b6fc452c5fc9894144fbe900a25e9050fe151121caf53f37",
+      "directory_tree": "2e1fa3753690c15a5a28646d3e970b424e71ce57f16f7ed5c73b194a7f499b27",
+      "edit_file": "bc8fee66efa7b29d25dbe75f7f26c7e7b5b805b800f94e2b4e04e9578c6a341b",
+      "get_file_info": "fcf43cf97d2c7f95764b86f90936b902df1cca2941ba35691f5baccab3e3c243",
+      "list_allowed_directories": "6f355ffa54b847d0f6ec5792b46054380b4a9999b18c308aef37958208198e9a",
+      "list_directory": "8c952dd590a7dead0f8643e1779f6b7d2dda23d9bee6beeb1568e4516dbfa3bd",
+      "list_directory_with_sizes": "06b879bfc9655d325b270eb6a749412c557d704e4ef365ece9417dd2c4c3c550",
+      "move_file": "badf2b59348f3c25721ad2c34ec59549a7a7e398cb5ca1ed98e71472bdd282a0",
+      "read_file": "b12dfa6ee0f27be986b7d5b03a41f9f7d19584a6e3f0c79d1d133a71244ca747",
+      "read_media_file": "d9e3bcdf42f19566ab2cb6b6aada38a61b87648c3e122ffcf2f3c1a4fec02be8",
+      "read_multiple_files": "ae64a7d8ad4800516c1a0d113e8baaef6df4e38039636bbee1e31021634e2070",
+      "read_text_file": "a006296943ea72d6cebb906bff4a7abe88bcd424571d7c0294e58a4a7eda8610",
+      "search_files": "f577ee3682172251bb58a76ad351c5ccedd0718f6e5adb28e83005c58fecb2d9",
+      "write_file": "d2d7876b9123d50a5a3c486cf337120d3f70cef0e3b4fba9f4c3218a7466e5be"
+    },
+    "ledger_db": {
+      "append_insight": "2efb017fbdc89906f73e845dca1e6de604e0eac46218b728fa398c8db3598db5",
+      "create_table": "8f0c26a19eb903c9c052d472334c337f0e580103ae9805503df975e2a5fb0aee",
+      "describe_table": "4dd2808c428898119729846929e61b5c6202ea71b9582832dff7e2d36916f249",
+      "list_tables": "cf70b9500f2c00f4eaef96ea22c36912b718dc1a3dc2e966df72e7fde2f24fb2",
+      "read_query": "defa9ebb2de22afb35a701ca5b9814ec9a7fef4a26d1611315fe4cbdb1578e2a",
+      "write_query": "ca8a94a557fd96fc711351511f3aeafebd45eb635a77a60d80b4d38ca77cff41"
+    }
+  }
+}

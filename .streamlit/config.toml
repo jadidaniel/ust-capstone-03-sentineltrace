@@ -1,0 +1,25 @@
+# Streamlit reads this when started from the repository root.
+# Docker: copy this folder next to the app and run Streamlit from that directory.
+
+[theme]
+base = "light"
+primaryColor = "#1D4ED8"
+backgroundColor = "#F4F6F9"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#1F2937"
+font = "sans serif"
+baseRadius = "0.5rem"
+borderColor = "#E3E7EE"
+
+[theme.sidebar]
+backgroundColor = "#14213D"
+secondaryBackgroundColor = "#1B2C50"
+textColor = "#D6DEEC"
+primaryColor = "#6C8EF5"
+borderColor = "#2E3D60"
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false

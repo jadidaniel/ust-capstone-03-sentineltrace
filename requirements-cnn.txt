@@ -1,0 +1,8 @@
+# Optional: CNN face screening (FR-12). Not needed for the offline test suite (tests use a fake embedder).
+# Install CPU wheels:  pip install -r requirements-cnn.txt --extra-index-url https://download.pytorch.org/whl/cpu
+# facenet-pytorch pins older torch versions, so it is installed without its dependencies.
+# NOT yet verified on this machine: check the versions install together, then pin the exact working set here.
+torch
+torchvision
+--no-deps
+facenet-pytorch==2.6.0

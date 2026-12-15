@@ -1,0 +1,23 @@
+# Pinned to the versions the full test suite passed on locally (Python 3.12). Docker, the VM and CI use 3.13: CI will show if a pin misbehaves there.
+# To upgrade: change a pin, run `pytest`, commit both together.
+fastapi==0.167.0
+uvicorn==0.56.0
+pydantic==2.14.4
+anthropic==2.20.0
+httpx==0.29.0
+streamlit==1.68.0
+pandas==3.1.2
+duckdb==2.0.1
+pytest==9.2.0
+python-dotenv==1.2.4
+opentelemetry-api==1.46.1
+opentelemetry-sdk==1.46.1
+opentelemetry-exporter-otlp-proto-http==1.46.1
+jsonschema==4.26.0
+langgraph==1.3.3
+PyYAML==6.0.4
+PyJWT==2.15.1
+python-multipart==0.0.34
+Pillow==13.0.0
+RapidFuzz==3.14.7
+jellyfish==1.3.0

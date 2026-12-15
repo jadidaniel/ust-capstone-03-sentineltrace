@@ -1,0 +1,31 @@
+entity_id,primary_name,aliases,addresses,countries,entity_type,status,photo_file
+WL-001,Volkov Meridian Holdings,V. Meridian Holdings Ltd|Volkov Meridian Hldgs,"14 Harbour Quay, Testport",XX,ENTITY,SANCTIONED,watchlist_photos/WL-001.png
+WL-002,Desmond Argent Trading Co,D. Argent Trading,"7 Mill Row, Sampleford",YY,ENTITY,SANCTIONED,watchlist_photos/WL-002.png
+WL-003,Riverline Shadow Logistics,Riverline Logistics Shadow,"102 Dock Lane, Fictionville",ZZ,ENTITY,SANCTIONED,watchlist_photos/WL-003.png
+WL-004,Caspian Vale Ventures,Caspian Vale Ventures LLP,"3 Lantern Court, Testport",XX,ENTITY,SANCTIONED,watchlist_photos/WL-004.png
+WL-005,Orlov Fenwick Partners,O. Fenwick Partners,"55 Cedar Way, Sampleford",YY,ENTITY,SANCTIONED,watchlist_photos/WL-005.png
+WL-006,Ilse Marrow Kantor,Ilse M. Kantor|Ilse Marrow-Kantor,"9 Pine Crescent, Fictionville|21 Quarry Road, Testport",ZZ|XX,INDIVIDUAL,PEP,watchlist_photos/WL-006.png
+WL-007,Tomas Brindle Okafor,T. Brindle Okafor,"40 Willow Terrace, Sampleford",XX,INDIVIDUAL,PEP,watchlist_photos/WL-007.png
+WL-008,Sanaa Quill Dorsetti,Sanaa Q. Dorsetti|S. Quill,"8 Bramble Lane, Testport",YY,INDIVIDUAL,PEP,watchlist_photos/WL-008.png
+WL-009,Halden Forge Imports,Halden Forge Import Co,"66 Anvil Street, Fictionville",ZZ,ENTITY,SANCTIONED,watchlist_photos/WL-009.png
+WL-010,Mirela Stroud Vance,Mirela S. Vance|M. Stroud-Vance,"12 Juniper Close, Sampleford|5 Kiln Yard, Testport",XX|YY,INDIVIDUAL,PEP,watchlist_photos/WL-010.png
+WL-011,Teodor Ashgrave Mell,T. Ashgrave|Teo Mell,"17 Ferrier Walk, Vexmoor",ZZ,INDIVIDUAL,SANCTIONED,watchlist_photos/WL-011.png
+WL-012,Ruvena Calder Thane,R. Calder-Thane,"2 Sable Rise, Nullbrook",ZZ,INDIVIDUAL,SANCTIONED,watchlist_photos/WL-012.png
+WL-013,Oskar Brenmoor Field,O. Brenmoor|Oskar B. Field,"88 Thistle Mews, Vexmoor|4 Coldharbour Road, Testport",XX|ZZ,INDIVIDUAL,SANCTIONED,watchlist_photos/WL-013.png
+WL-014,Dalia Ferrane Sohn,D. Ferrane,"31 Larkfield Court, Nullbrook",YY,INDIVIDUAL,SANCTIONED,watchlist_photos/WL-014.png
+WL-015,Corvin Hask Almeida,C. Hask|Corvin Almeida-Hask,"5 Gantry Lane, Fictionville",ZZ,INDIVIDUAL,SANCTIONED,watchlist_photos/WL-015.png
+WL-016,Lune Westerholt Imports,Lune Westerholt Import Co,"210 Quayside Row, Nullbrook",ZZ,ENTITY,SANCTIONED,watchlist_photos/WL-016.png
+WL-017,Mavra Telkin Foundation,Telkin Charitable Fund,"12 Mercy Street, Vexmoor",XX,ENTITY,SANCTIONED,watchlist_photos/WL-017.png
+WL-018,Ysolde Harrow Penn,Y. Harrow-Penn,"44 Briarwood Gate, Testport",YY,INDIVIDUAL,PEP,watchlist_photos/WL-018.png
+WL-019,Benedek Corrow Lisk,B. Corrow|Ben C. Lisk,"19 Foundry Steps, Fictionville",XX,INDIVIDUAL,SANCTIONED,watchlist_photos/WL-019.png
+WL-020,Halcyon Mirrow Dyer,H. Mirrow Dyer,"7 Cinder Court, Sampleford",ZZ,INDIVIDUAL,PEP,watchlist_photos/WL-020.png
+WL-021,Anselm Corradine Tovey,A. Corradine|Anselm C. Tovey,"26 Greyfriar Lane, Nullbrook",ZZ,INDIVIDUAL,SANCTIONED,watchlist_photos/WL-021.png
+WL-022,Marisol Quenby Adair,M. Quenby,"21 Spindle Row, Vexmoor|9 Alder Gardens, Testport",XX|YY,INDIVIDUAL,SANCTIONED,watchlist_photos/WL-022.png
+WL-023,Garrick Felnor Osei-Lund,G. Felnor|Garrick F. Lund,"55 Harrowgate Parade, Fictionville",ZZ,INDIVIDUAL,SANCTIONED,watchlist_photos/WL-023.png
+WL-024,Solvane Tarrick Holdings,Solvane Trading Partners,"808 Marlow Industrial Estate, Nullbrook",YY,ENTITY,SANCTIONED,watchlist_photos/WL-024.png
+WL-025,Priya Velzane Okonkwo-Hale,P. Velzane,"3 Hollin Terrace, Testport",XX,INDIVIDUAL,PEP,watchlist_photos/WL-025.png
+WL-026,Ferdinand Oakhurst Maddox,F. Oakhurst,"14 Bellweather Drive, Sampleford",YY,INDIVIDUAL,SANCTIONED,watchlist_photos/WL-026.png
+WL-027,Lysander Quade Imports,Quade Import Syndicate,"72 Tanner's Wharf, Fictionville",ZZ,ENTITY,SANCTIONED,watchlist_photos/WL-027.png
+WL-028,Nadezhda Corvelle Strand,N. Corvelle|Nadia Strand,"90 Ashcombe Rise, Vexmoor",YY|ZZ,INDIVIDUAL,PEP,watchlist_photos/WL-028.png
+WL-029,Ostrava Blythe Cooperative,Blythe Cooperative Ltd,"11 Millrace Yard, Nullbrook",XX,ENTITY,SANCTIONED,watchlist_photos/WL-029.png
+WL-030,Emrys Thorncroft Vole,E. Thorncroft|Emrys T. Vole,"27 Kestrel Hill, Sampleford|5 Orchard Close, Testport",XX|ZZ,INDIVIDUAL,SANCTIONED,watchlist_photos/WL-030.png

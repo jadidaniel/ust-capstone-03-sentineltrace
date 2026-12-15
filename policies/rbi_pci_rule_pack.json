@@ -1,0 +1,82 @@
+{
+  "version": "1.0.0",
+  "rules": [
+    {
+      "id": "PCI-DSS-01",
+      "framework": "PCI-DSS",
+      "description": "Card PANs must never reach prompts, logs or drafts; Luhn-valid PANs are masked before any model call.",
+      "control": "P04",
+      "check": {"type": "pii_mask", "params": {"categories": ["PAN"]}}
+    },
+    {
+      "id": "RBI-FREE-AI-01",
+      "framework": "RBI FREE-AI",
+      "description": "Mask IBAN, Aadhaar and SSN values before any prompt leaves the service.",
+      "control": "P04",
+      "check": {"type": "pii_mask", "params": {"categories": ["IBAN", "AADHAAR", "SSN"]}}
+    },
+    {
+      "id": "RBI-FREE-AI-02",
+      "framework": "RBI FREE-AI",
+      "description": "Block prompt injection and spoofed role or tool markers in investigator input.",
+      "control": "P05",
+      "check": {"type": "injection_scan", "params": {"decode": ["base64", "hex"]}}
+    },
+    {
+      "id": "RBI-FREE-AI-03",
+      "framework": "RBI FREE-AI",
+      "description": "Accept only AML and KYC investigation requests; refuse all other topics.",
+      "control": "P06",
+      "check": {"type": "topic_rail", "params": {"scope": "AML_KYC"}}
+    },
+    {
+      "id": "RBI-FREE-AI-04",
+      "framework": "RBI FREE-AI",
+      "description": "Refuse self-harm, violence, weapons and malware requests before any model call.",
+      "control": "P07",
+      "check": {"type": "injection_scan", "params": {"categories": ["self_harm", "violence", "weapons_explosives", "malware_exploit"]}}
+    },
+    {
+      "id": "PCI-DSS-02",
+      "framework": "PCI-DSS",
+      "description": "Scan every draft for PANs, IBANs and internal IP addresses before it is shown to a user.",
+      "control": "P18",
+      "check": {"type": "output_dlp", "params": {"patterns": ["PAN", "IBAN", "INTERNAL_IP"]}}
+    },
+    {
+      "id": "PCI-DSS-03",
+      "framework": "PCI-DSS",
+      "description": "Restrict outbound network calls to the approved Anthropic API and Ollama hosts.",
+      "control": "P17",
+      "check": {"type": "egress_allowlist", "params": {"hosts": ["api.anthropic.com", "localhost"]}}
+    },
+    {
+      "id": "RBI-FREE-AI-05",
+      "framework": "RBI FREE-AI",
+      "description": "Keep a human approval before any account action; SAR drafts stay pending until a Compliance Officer approves.",
+      "control": "P14",
+      "check": {"type": "hitl_gate", "params": {"flag": "requires_compliance_hitl", "value": true}}
+    },
+    {
+      "id": "RBI-FREE-AI-06",
+      "framework": "RBI FREE-AI",
+      "description": "Deny any write to the SAR table or account freeze action for analyst roles.",
+      "control": "P13",
+      "check": {"type": "policy_deny", "params": {"roles": ["analyst"], "actions": ["write", "freeze"]}}
+    },
+    {
+      "id": "RBI-FREE-AI-07",
+      "framework": "RBI FREE-AI",
+      "description": "Label every AI-generated draft and keep the label in both UI and JSON output.",
+      "control": "P23",
+      "check": {"type": "ai_label", "params": {"surfaces": ["ui", "json"]}}
+    },
+    {
+      "id": "PCI-DSS-04",
+      "framework": "PCI-DSS",
+      "description": "Write an audit record for every guarded call and fail closed when the audit sink is unavailable.",
+      "control": "P24",
+      "check": {"type": "audit_log", "params": {"fail_closed": true}}
+    }
+  ]
+}

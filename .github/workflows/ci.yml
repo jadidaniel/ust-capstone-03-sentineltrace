@@ -1,0 +1,24 @@
+name: tests
+
+# "Every PR passes pytest" (PRD release checklist). No API keys: tests use fake routers,
+# and the `live` tests (real Claude proxy) are deselected by pytest.ini.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q

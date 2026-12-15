@@ -1,0 +1,800 @@
+"""AML/KYC Investigation Assistant (Streamlit review screen, FR-08).
+
+Run from the repo root (API first):
+    uvicorn app.api:create_app --factory --port 8000
+    streamlit run ui/streamlit_app.py
+
+The UI is a client of the FastAPI service (ui/api_client.py). It never calls a model, the
+pipeline, or the ledger directly. Users sign in with a user name and password; the API decides the
+role and the UI only shows what that role may do. All text is shown as plain text (no unsafe HTML), so
+model output cannot inject markup (#22). The only HTML rendered comes from ui/theme.py (escaped, fixed tones).
+"""
+
+import io
+import re
+import sys
+import time
+import unicodedata
+from datetime import date
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import httpx  # noqa: E402
+import pandas as pd  # noqa: E402
+import streamlit as st  # noqa: E402
+from PIL import Image, UnidentifiedImageError  # noqa: E402
+
+from ui import theme  # noqa: E402
+from ui.api_client import ApiClient, ApiError  # noqa: E402
+
+APP_TITLE = "AML/KYC Investigation Assistant"
+SECTION_LABELS = {"who": "Who", "what": "What", "when": "When", "where": "Where", "why": "Why"}
+DOCUMENT_TYPES = ["national_id", "passport", "driving_licence", "utility_bill", "other"]  # type only, never a number
+DOCUMENT_LABELS = {"pan_card": "PAN card", "aadhaar_card": "Aadhaar card"}  # document types, never numbers
+KYC_STATUSES = ["pending", "verified", "expired"]
+ID_VERIFICATION = ["not_checked", "verified_out_of_band", "failed"]
+ID_VERIFICATION_HELP = "Do not enter ID numbers anywhere; they are not collected."
+PHOTO_MAX_BYTES = 2 * 1024 * 1024
+PHOTO_MIN_SIDE = 200
+TABS = ["Findings", "Sanctions screening", "SAR drafts", "Customer onboarding (KYC)"]
+ATTRIBUTE_LABELS = {"name": "Name", "address": "Address", "image": "Photo (image)", "document": "Document (context)"}
+ROLE_TEXT = {"analyst": "Analyst", "officer": "Compliance Officer"}
+
+
+def get_client() -> ApiClient:
+    """One client per browser session (it holds that user's token). Tests place theirs in session state."""
+    if "api_client" not in st.session_state:
+        st.session_state["api_client"] = ApiClient()
+    return st.session_state["api_client"]
+
+
+def narrative_text(payload: dict) -> str:
+    sections = payload["narrative"]
+    return "\n".join(f"{label}: {sections.get(key, '')}" for key, label in SECTION_LABELS.items())
+
+
+def sign_out(client: ApiClient, notice: str = "") -> None:
+    client.logout()
+    for key in [k for k in st.session_state if k != "api_client"]:
+        del st.session_state[key]
+    if notice:
+        st.session_state["login_notice"] = notice
+    st.rerun()
+
+
+def render_login(client: ApiClient) -> None:
+    """Sign-in page. The API checks the password and decides the role; nothing here chooses one."""
+    theme.hide_sidebar()
+    theme.inject_login()
+    _, centre, _ = st.columns([1, 1.1, 1])
+    with centre:
+        st.markdown(theme.login_wordmark(), unsafe_allow_html=True)
+        st.title(APP_TITLE)
+        theme.show_subtitle("Sign in to review flagged accounts and suspicious activity reports.")
+        if notice := st.session_state.pop("login_notice", ""):
+            st.info(notice)
+        with st.form("sign-in", border=True):
+            username = st.text_input("User name", autocomplete="username")
+            password = st.text_input("Password", type="password", autocomplete="current-password")
+            submitted = st.form_submit_button("Sign in", type="primary", use_container_width=True)
+        if submitted:
+            try:
+                client.login(username.strip(), password)
+                st.rerun()
+            except ApiError as exc:
+                st.error(exc.detail if exc.status in (401, 429) else f"Sign-in failed ({exc.status})")
+            except httpx.HTTPError:
+                st.error("The service is not reachable. Check that the API is running and try again.")
+        st.markdown(
+            '<div class="login-note">Demo accounts: analyst-1, analyst-2, officer-1, officer-2.<br>'
+            "Synthetic data only.</div>",
+            unsafe_allow_html=True,
+        )
+
+
+def render_sidebar(client: ApiClient) -> None:
+    with st.sidebar:
+        theme.brand()
+        theme.show_user_card(client.display_name, ROLE_TEXT.get(client.role, client.role), client.user_id)
+        if st.button("Sign out", key="sign-out", use_container_width=True):
+            sign_out(client)
+        with st.expander("How it works"):
+            st.markdown(
+                "1. Detect typologies and screen counterparties.\n"
+                "2. An analyst drafts a SAR from masked data.\n"
+                "3. A Compliance Officer reviews, edits and approves.\n"
+                "4. The approved SAR is recorded as filed internally."
+            )
+        theme.show_side_note(
+            "Synthetic data only. Identifiers are masked before any model call. "
+            "A Compliance Officer must approve every report."
+        )
+
+
+PROVIDER_PILLS = {
+    ("claude", "ready"): ("Claude ready", "ok"),
+    ("claude", "recovering"): ("Claude recovering", "warn"),
+    ("claude", "circuit_open"): ("Claude paused, using Ollama", "warn"),
+    ("claude", "not_configured"): ("Claude not configured", "danger"),
+    ("ollama", "up"): ("Ollama fallback up", "ok"),
+    ("ollama", "down"): ("Ollama fallback down", "warn"),
+}
+PROVIDER_CACHE_S = 30
+
+
+def provider_pills(status: dict[str, str]) -> list[str]:
+    """One pill per provider; an unrecognised word shows as a neutral 'unknown', never raw server text."""
+    return [
+        theme.pill(*PROVIDER_PILLS.get((name, status.get(name, "")), (f"{name.title()} status unknown", "neutral")))
+        for name in ("claude", "ollama")
+    ]
+
+
+def render_header(client: ApiClient | None = None) -> None:
+    st.title(APP_TITLE)
+    theme.show_subtitle("Detect, investigate and draft suspicious activity reports with a human in the loop.")
+    if client is None:
+        return
+    cached = st.session_state.get("provider_status")
+    if not cached or time.time() - cached[0] > PROVIDER_CACHE_S:
+        try:
+            status = client.provider_status()
+        except (ApiError, httpx.HTTPError):
+            status = {}
+        cached = st.session_state["provider_status"] = (time.time(), status)
+    theme.show_pills(*provider_pills(cached[1]))
+
+
+def render_findings(findings: list[dict], screening: list[dict], transactions: list[dict]) -> None:
+    st.subheader("Detected typologies")
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Flagged accounts", len({f["account_id"] for f in findings}))
+    m2.metric("Typology findings", len(findings))
+    m3.metric("High severity", sum(1 for f in findings if f["severity"] == "high"))
+    m4.metric("Sanctions / PEP hits", len(screening))
+    shown = findings
+    if findings:
+        f_account, f_typology, f_severity = st.columns(3)
+        chosen = f_account.multiselect("Filter by account", sorted({f["account_id"] for f in findings}))
+        typologies = sorted({f["typology"] for f in findings})
+        chosen_types = f_typology.multiselect("Filter by typology", typologies, format_func=theme.nice)
+        severities = [s for s in ("high", "medium", "low") if any(f["severity"] == s for f in findings)]
+        chosen_sev = f_severity.multiselect("Filter by severity", severities, format_func=theme.nice)
+        shown = [
+            f
+            for f in findings
+            if (not chosen or f["account_id"] in chosen)
+            and (not chosen_types or f["typology"] in chosen_types)
+            and (not chosen_sev or f["severity"] in chosen_sev)
+        ]
+        st.caption(f"Showing {len(shown)} of {len(findings)} findings")
+        table = pd.DataFrame(
+                [
+                    {
+                        "Account": f["account_id"],
+                        "Typology": theme.nice(f["typology"]),
+                        "Severity": theme.nice(f["severity"]),
+                        "Transactions": ", ".join(f["txn_ids"]),
+                        "First seen": f.get("first_timestamp", ""),
+                        "Last seen": f.get("last_timestamp", ""),
+                        "Summary": f["summary"],
+                    }
+                    for f in shown
+                ]
+            )
+        st.dataframe(
+            table.style.map(theme.severity_cell, subset=["Severity"]),
+            width="stretch",
+            hide_index=True,
+            column_config={"Summary": st.column_config.TextColumn("Summary", width="large")},
+        )
+    else:
+        st.info("No typologies detected.")
+    with st.expander("Transactions (masked)", expanded=False):
+        st.dataframe(pd.DataFrame(transactions), width="stretch", hide_index=True)
+
+
+def render_screening(screening: list[dict]) -> None:
+    st.subheader("Counterparty screening hits")
+    if not screening:
+        st.info("No sanctions or PEP hits at the configured threshold.")
+        return
+    f_account, f_match = st.columns(2)
+    chosen = f_account.multiselect("Filter by account", sorted({h["account_id"] for h in screening}), key="screen_account")
+    match_types = sorted({h["match_type"] for h in screening})
+    chosen_match = f_match.multiselect("Filter by match type", match_types, format_func=theme.nice, key="screen_match")
+    shown = [
+        h
+        for h in screening
+        if (not chosen or h["account_id"] in chosen) and (not chosen_match or h["match_type"] in chosen_match)
+    ]
+    st.caption(f"Showing {len(shown)} of {len(screening)} hits")
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "Account": h["account_id"],
+                    "Transaction": h["txn_id"],
+                    "Counterparty": h["counterparty"],
+                    "List entry": h["entity_name"],
+                    "Score": round(h["score"], 3),
+                    "Match": theme.nice(h["match_type"]),
+                }
+                for h in shown
+            ]
+        ),
+        width="stretch",
+        hide_index=True,
+        column_config={"Score": st.column_config.ProgressColumn("Score", min_value=0.0, max_value=1.0, format="%.3f")},
+    )
+
+
+def render_sar_tab(client: ApiClient, findings: list[dict], screening: list[dict], transactions: list[dict]) -> None:
+    accounts = sorted({f["account_id"] for f in findings})
+    if not accounts:
+        st.info("No flagged accounts, so there is nothing to draft.")
+        return
+    with st.container(border=True):
+        st.markdown("**New investigation**")
+        pick, go = st.columns([2, 2], vertical_alignment="bottom")
+        account = pick.selectbox("Flagged account", accounts)
+        if go.button("Investigate and draft SAR", type="primary"):
+            try:
+                with st.spinner("Running the three-agent pipeline..."):
+                    case = client.create_case(account)
+                st.success(f"Case {case['case_id']} drafted via {case['payload']['provider']}. Awaiting approval.")
+            except ApiError as exc:
+                st.error(f"Draft rejected ({exc.status}): {exc.detail}")
+            except httpx.HTTPError as exc:  # provider failure or timeout; do not echo details
+                st.error(f"Draft failed: {type(exc).__name__}")
+
+    try:
+        cases = client.list_cases()
+    except (ApiError, httpx.HTTPError):
+        cases = []
+    if not cases:
+        st.info("No cases yet. Pick a flagged account and draft one.")
+        return
+    counts: dict[str, int] = {}
+    for c in cases:
+        key = "filed" if c["filed"] else c["payload"]["status"]
+        counts[key] = counts.get(key, 0) + 1
+    st.caption(" \u00b7 ".join(f"{theme.STATUS_LABEL.get(k, theme.nice(k))}: {n}" for k, n in counts.items()))
+    for case in cases[::-1]:
+        render_case(case, client, findings, screening, transactions)
+
+
+def render_evidence(account: str, cited: list[str], findings: list[dict], screening: list[dict], transactions: list[dict]) -> None:
+    """Evidence beside the narrative, from data the page already loaded."""
+    ledger = {t["txn_id"]: t for t in transactions}
+    st.markdown("**Evidence**")
+    found = [ledger[i] for i in cited if i in ledger]
+    if found:
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Transaction": t["txn_id"],
+                        "Date": t.get("date", ""),
+                        "Counterparty": t.get("counterparty", ""),
+                        "Amount (USD)": t.get("amount_usd", ""),
+                    }
+                    for t in found
+                ]
+            ),
+            width="stretch",
+            hide_index=True,
+        )
+    st.caption(f"Cited: {', '.join(cited)}")
+    if any(i not in ledger for i in cited):
+        st.caption("Some cited transactions are not in the ledger.")
+    hits = [h for h in screening if h["account_id"] == account]
+    st.caption(f"Screening hits for this account: {len(hits)}" + "".join(f" \u00b7 {h['entity_name']} ({h['txn_id']})" for h in hits))
+    for f in findings:
+        if f["account_id"] == account:
+            st.caption(f"{theme.nice(f['typology'])} ({theme.nice(f['severity'])}): {f['summary']}")
+
+
+def render_case(case: dict, client: ApiClient, findings: list[dict], screening: list[dict], transactions: list[dict]) -> None:
+    officer = client.is_officer
+    payload, case_id = case["payload"], case["case_id"]
+    status = "filed" if case["filed"] else payload["status"]
+    with st.container(border=True):
+        head, badge = st.columns([4, 1], vertical_alignment="center")
+        head.markdown(theme.case_heading(case_id, case["account_id"]), unsafe_allow_html=True)
+        badge.markdown(
+            '<div style="text-align:right">'
+            + theme.pill(theme.STATUS_LABEL.get(status, theme.nice(status)), theme.STATUS_TONE.get(status, "neutral"))
+            + "</div>",
+            unsafe_allow_html=True,
+        )
+        theme.show_stepper(status)
+        st.caption(
+            f"Drafted via {payload['provider']} in {case['elapsed_s']} s \u00b7 drafted by {payload['drafted_by']} \u00b7 "
+            + " ".join(payload["labels"])
+        )
+
+        def act(call, *args) -> None:
+            try:
+                call(*args)
+                st.rerun()
+            except ApiError as exc:
+                st.error(f"{exc.status}: {exc.detail}")
+
+        if payload["status"] == "pending_officer_approval":
+            if not officer:
+                st.caption("Waiting for a Compliance Officer to review this draft.")
+            else:
+                if st.toggle("Edit narrative (officer)", key=f"edit-on-{case_id}"):
+                    st.caption("Edits are re-checked by the guardrails: citations, identifiers and links.")
+                    text = st.text_area("Narrative", value=narrative_text(payload), height=220, key=f"text-{case_id}")
+                    if st.button("Save edit", key=f"save-{case_id}"):
+                        act(client.edit, case_id, text)
+                col_a, col_b = st.columns(2)
+                if col_a.button("Approve", key=f"approve-{case_id}", type="primary"):
+                    act(client.approve, case_id)
+                if col_b.button("Reject", key=f"reject-{case_id}"):
+                    act(client.reject, case_id)
+
+        if payload["status"] == "approved":
+            if not case["filed"]:
+                if officer and st.button("Record as filed (internal)", key=f"file-{case_id}"):
+                    act(client.file, case_id)
+            else:
+                st.info(f"Filed internally by {case['filed_by']}. Nothing was sent to a regulator.")
+            if officer:
+                try:
+                    st.download_button(
+                        "Export approved SAR",
+                        data=client.export(case_id),
+                        file_name=f"sar_{case_id}.txt",
+                        key=f"export-{case_id}",
+                    )
+                except ApiError:
+                    pass  # not a listed officer
+
+        left, right = st.columns([3, 2])
+        with left:
+            st.markdown("**Narrative**")
+            for key, label in SECTION_LABELS.items():
+                st.text(f"{label}: {payload['narrative'].get(key, '')}")
+        with right:
+            render_evidence(case["account_id"], payload["cited_txn_ids"], findings, screening, transactions)
+
+        if officer:
+            with st.expander("Erase case data"):
+                sure = st.checkbox("I understand this cannot be undone", key=f"erase-ok-{case_id}")
+                if st.button("Erase case data", key=f"erase-{case_id}", disabled=not sure):
+                    act(client.erase, case_id)
+
+        with st.expander("Audit trail"):
+            try:
+                events = client.audit(case_id)
+            except (ApiError, httpx.HTTPError) as exc:
+                st.caption(f"Audit trail unavailable: {exc.detail if isinstance(exc, ApiError) else type(exc).__name__}")
+                events = []
+            if events:
+                st.dataframe(
+                    pd.DataFrame(
+                        [
+                            {
+                                "Time (UTC)": e["timestamp"],
+                                "Action": theme.nice(e["action"].replace(".", "_")),
+                                "Actor": e["actor_id"],
+                                "Status": theme.nice(e["status"]),
+                            }
+                            for e in events
+                        ]
+                    ),
+                    width="stretch",
+                    hide_index=True,
+                )
+            else:
+                st.caption("No audit events recorded.")
+
+        with st.expander("Technical record (AI label and review flag)"):
+            st.json(payload)
+
+
+def main() -> None:
+    st.set_page_config(page_title=APP_TITLE, layout="wide")
+    theme.inject()
+    client = get_client()
+    if not client.signed_in:
+        render_login(client)
+        st.stop()
+    render_sidebar(client)
+    render_header(client)
+
+    try:
+        findings = client.findings()
+        screening = client.screening()
+        transactions = client.transactions()
+    except ApiError as exc:
+        if exc.status == 401:
+            sign_out(client, "Your session has ended. Please sign in again.")
+        st.error(f"API unavailable: {exc.detail}")
+        st.stop()
+    except httpx.HTTPError as exc:
+        st.error(f"API unavailable: {type(exc).__name__}")
+        st.stop()
+
+    tab_findings, tab_screening, tab_sar, tab_kyc = st.tabs(TABS)
+    with tab_findings:
+        render_findings(findings, screening, transactions)
+    with tab_screening:
+        render_screening(screening)
+    with tab_sar:
+        render_sar_tab(client, findings, screening, transactions)
+    with tab_kyc:
+        render_onboarding(client)
+
+
+def render_onboarding(client: ApiClient) -> None:
+    officer = client.is_officer
+    st.subheader("Customer onboarding screening")
+    st.caption(
+        "Synthetic data only. Name, address, photo and document are screened separately. "
+        "A match is an alert for a human reviewer, not a finding of fact. No ID numbers are collected."
+    )
+    meta = onboarding_meta(client)
+    errors: dict[str, str] = st.session_state.get("kyc_errors", {})
+    today = date.today()
+    # No st.form: the document type must rerun the page so the expiry and issuing-country fields follow it.
+    with st.container(border=True):
+        st.markdown("**Customer**")
+        c1, c2 = st.columns(2)
+        with c1:
+            full_name = st.text_input("Full name", key="kyc-full_name")
+            _field_error(errors, "full_name")
+        with c2:
+            mobile = st.text_input("Mobile number (stored masked)", key="kyc-mobile", placeholder="+91 98765 43210")
+            _field_error(errors, "mobile")
+        with c1:
+            address = st.text_input("Address", key="kyc-address")
+            _field_error(errors, "address")
+        with c2:
+            if meta:
+                country = st.selectbox(
+                    "Country", ["", *meta["country_codes"]], format_func=_country_label(meta), key="kyc-country"
+                )
+            else:
+                country = st.text_input("Country code (two letters)", max_chars=2, key="kyc-country-text")
+            _field_error(errors, "country")
+
+        st.markdown("**Document (type and dates only)**")
+        d1, d2 = st.columns(2)
+        document_types = meta["document_types"] if meta else DOCUMENT_TYPES
+        with d1:
+            document_type = st.selectbox("Document type", document_types, format_func=document_label, key="kyc-document_type")
+            _field_error(errors, "document_type")
+        rule = (meta["doc_rules"].get(document_type) if meta else None) or {}
+        with d2:
+            issuing_rule = rule.get("issuing_country", "optional")
+            if not meta:
+                issuing_country = st.text_input("Document issuing country (two letters)", max_chars=2, key="kyc-issuing-text")
+            elif issuing_rule == "IN":
+                issuing_country = st.selectbox(
+                    "Document issuing country", ["IN"], format_func=_country_label(meta), disabled=True, key="kyc-issuing-fixed"
+                )
+                st.caption(f"Always India for a {document_label(document_type)}.")
+            else:
+                issuing_country = st.selectbox(
+                    "Document issuing country", ["", *meta["country_codes"]], format_func=_country_label(meta), key="kyc-issuing"
+                )
+            _field_error(errors, "issuing_country")
+        expiry_rule = rule.get("expiry", "optional")
+        with d1:
+            if not meta:
+                expiry = st.text_input("Document expiry (YYYY-MM-DD)", key="kyc-expiry-text")
+            elif expiry_rule == "none":
+                expiry = None
+                st.caption(f"A {document_label(document_type)} has no expiry date.")
+            else:
+                expiry = st.date_input(
+                    "Bill date" if expiry_rule == "recent_3m" else "Document expiry",
+                    value=None,
+                    min_value=date(today.year - 20, 1, 1),
+                    max_value=date(today.year + 20, 12, 31),
+                    format="YYYY-MM-DD",
+                    key=f"kyc-expiry-{expiry_rule}",
+                )
+            _field_error(errors, "document_expiry")
+        with d2:
+            kyc_status = st.selectbox(
+                "KYC status", (meta or {}).get("kyc_statuses") or KYC_STATUSES, format_func=theme.nice, key="kyc-kyc_status"
+            )
+            _field_error(errors, "kyc_status")
+        id_verification = st.radio(
+            "ID verification",
+            (meta or {}).get("id_verification") or ID_VERIFICATION,
+            format_func=theme.nice,
+            horizontal=True,
+            help=ID_VERIFICATION_HELP,
+            key="kyc-id_verification",
+        )
+        _field_error(errors, "id_verification")
+
+        photo_file = st.file_uploader(
+            "Customer photo (PNG or JPEG, max 2 MB, synthetic only)", type=["png", "jpg", "jpeg"], key="kyc-photo"
+        )
+        photo_issue = ""
+        if photo_file is not None:
+            data = photo_file.getvalue()
+            size, photo_issue = check_photo(data)
+            p1, p2 = st.columns([1, 3])
+            p1.image(data, width=160)
+            if size:
+                p2.caption(f"{size[0]} x {size[1]} px")
+            if photo_issue:
+                p2.error(photo_issue)
+            else:
+                p2.caption("Size and shape checks passed. Blur, brightness and blank-image checks run when you screen.")
+        if not photo_issue:
+            _field_error(errors, "photo")
+
+        if st.button("Screen customer", type="primary", key="kyc-submit"):
+            fields = {
+                "full_name": full_name, "mobile": mobile, "address": address, "country": country or "",
+                "document_type": document_type, "issuing_country": issuing_country or "",
+                "document_expiry": _date_text(expiry), "kyc_status": kyc_status, "id_verification": id_verification,
+            }
+            found = precheck_onboarding(fields, rule, today)
+            if photo_issue:
+                found["photo"] = photo_issue
+            photo = (photo_file.name, photo_file.getvalue(), photo_file.type) if photo_file else None
+            _submit_onboarding(client, fields, photo, found)
+            st.rerun()
+        if notice := st.session_state.get("kyc_notice"):
+            st.error(notice)
+
+    record = st.session_state.get("kyc_last")
+    if not record:
+        return
+    result = record["result"]
+    if result["alert"]:
+        st.warning("Alert: at least one attribute matched. A human reviewer must decide.")
+    else:
+        st.success("No alert from name, address or photo screening. Review is still required before sign-off.")
+    for note in result["notes"]:
+        st.info(note)
+
+    cols = st.columns(len(result["attributes"]))
+    for col, attr in zip(cols, result["attributes"]):
+        with col.container(border=True):
+            st.markdown(f"**{ATTRIBUTE_LABELS.get(attr['attribute'], attr['attribute'])}**")
+            st.markdown(theme.nice(attr["status"]))
+            st.caption("Raises an alert" if attr["triggers_alert"] else "No alert from this attribute")
+            for m in attr["matches"]:
+                st.text(f"{m.get('list_name', m.get('entity_id', 'unknown'))} ({m.get('entity_id', '')})")
+                st.text(f"matched on: {m.get('matched_text', '')} · score {m.get('score', m.get('confidence', ''))} · {m.get('match_type', '')}")
+            if attr["note"]:
+                st.text(attr["note"])
+
+    with st.expander("Customer record (masked)"):
+        st.json(record["customer"])
+
+    kyc_id = record["id"]
+    if record["decision"]:
+        st.info(f"Decision: {record['decision']['decision']} by {record['decision']['by']}")
+    elif officer and result["alert"]:
+        col_a, col_b = st.columns(2)
+        if col_a.button("Clear (officer)", key=f"kyc-clear-{kyc_id}"):
+            st.session_state.kyc_last = _decide(client, kyc_id, "clear")
+            st.rerun()
+        if col_b.button("Escalate (officer)", key=f"kyc-escalate-{kyc_id}"):
+            st.session_state.kyc_last = _decide(client, kyc_id, "escalate")
+            st.rerun()
+    if officer:
+        with st.expander("Erase onboarding record"):
+            sure = st.checkbox("I understand this cannot be undone", key=f"kyc-erase-ok-{kyc_id}")
+            if st.button("Erase onboarding record and photo", key=f"kyc-erase-{kyc_id}", disabled=not sure):
+                try:
+                    client.onboarding_erase(kyc_id)
+                    st.session_state.pop("kyc_last", None)
+                    st.rerun()
+                except ApiError as exc:
+                    st.error(f"{exc.status}: {exc.detail}")
+
+
+def document_label(value: str) -> str:
+    """'pan_card' -> 'PAN card'; other document types use the theme's readable labels."""
+    return DOCUMENT_LABELS.get(value, theme.nice(value))
+
+
+def onboarding_meta(client: ApiClient) -> dict | None:
+    """Form metadata from ``GET /onboarding/meta``, fetched once per session. ``None`` means the API does
+    not offer it (or returned something unexpected) and the form falls back to plain text fields."""
+    if "kyc_meta" not in st.session_state:
+        meta = None
+        try:
+            raw = client.onboarding_meta()
+            countries = [(str(c["code"]).upper(), str(c["name"])) for c in raw["countries"]]
+            rules = raw["doc_rules"]
+            if countries and raw["document_types"] and isinstance(rules, dict):
+                meta = {
+                    "country_codes": [code for code, _ in countries],
+                    "country_name": dict(countries),
+                    "document_types": list(raw["document_types"]),
+                    "doc_rules": rules,
+                    "id_verification": list(raw.get("id_verification") or ID_VERIFICATION),
+                    "kyc_statuses": list(raw.get("kyc_statuses") or KYC_STATUSES),
+                }
+        except (ApiError, httpx.HTTPError, KeyError, TypeError, ValueError, AttributeError):
+            meta = None
+        st.session_state["kyc_meta"] = meta
+    return st.session_state["kyc_meta"]
+
+
+def _country_label(meta: dict):
+    names = meta["country_name"]
+    return lambda code: f"{names.get(code, code)} ({code})" if code else "Select"
+
+
+def _field_error(errors: dict[str, str], field: str) -> None:
+    if reason := errors.get(field):
+        st.error(reason)
+
+
+def _date_text(value) -> str:
+    if isinstance(value, date):
+        return value.isoformat()
+    return str(value or "").strip()
+
+
+def _months_ago(today: date, months: int) -> date:
+    year, month = divmod(today.year * 12 + today.month - 1 - months, 12)
+    month += 1
+    for day in range(today.day, 0, -1):  # clamp 31 March -> 28/29 February
+        try:
+            return date(year, month, day)
+        except ValueError:
+            continue
+    return date(year, month, 1)
+
+
+NAME_PUNCTUATION = frozenset(" .'-")
+MOBILE_E164 = re.compile(r"^\+\d{8,15}$")
+MOBILE_IN = re.compile(r"^\+91[6-9]\d{9}$")
+
+
+def check_name(raw: str) -> str:
+    """Mirror of the server's name rule. Returns a reason, or '' when the name looks fine."""
+    name = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", raw or "")).strip()
+    if not name:
+        return "Full name is required."
+    if any(ch.isdigit() for ch in name):
+        return "Full name must not contain digits."
+    if not 2 <= len(name) <= 100:
+        return "Full name must be 2 to 100 characters."
+    if any(not (ch.isalpha() or ch in NAME_PUNCTUATION) for ch in name):
+        return "Full name may only contain letters, spaces, dots, apostrophes and hyphens."
+    if re.search(r"[.'-]{2,}", name) or re.search(r"(.)\1{3,}", name):
+        return "Full name has repeated punctuation or characters."
+    return ""
+
+
+def check_mobile(raw: str, country: str) -> str:
+    """E.164 (+ country code, 8 to 15 digits); an Indian mobile is +91 then 10 digits starting 6 to 9."""
+    mobile = re.sub(r"[\s\-()]", "", raw or "")
+    if not mobile:
+        return ""
+    if not MOBILE_E164.match(mobile):
+        return "Mobile number must be in international format: + country code, then 8 to 15 digits in total."
+    if country.upper() == "IN" and not MOBILE_IN.match(mobile):
+        return "An Indian mobile number is +91 followed by 10 digits starting with 6, 7, 8 or 9."
+    return ""
+
+
+def precheck_onboarding(fields: dict[str, str], rule: dict[str, str], today: date) -> dict[str, str]:
+    """Client-side checks that mirror the server rules, so mistakes show before any API call.
+    The server stays the authority. Returns {field: reason}; reasons never repeat the value typed."""
+    errors: dict[str, str] = {}
+    if reason := check_name(fields["full_name"]):
+        errors["full_name"] = reason
+    if reason := check_mobile(fields["mobile"], fields["country"]):
+        errors["mobile"] = reason
+
+    label = document_label(fields["document_type"])
+    issuing, issuing_rule = fields["issuing_country"].upper(), rule.get("issuing_country", "optional")
+    if issuing_rule == "IN" and issuing != "IN":
+        errors["issuing_country"] = f"A {label} must be issued in India (IN)."
+    elif issuing_rule == "required" and not issuing:
+        errors["issuing_country"] = f"Select the issuing country of the {label}."
+
+    expiry_text, expiry_rule = fields["document_expiry"], rule.get("expiry", "optional")
+    expiry = None
+    if expiry_text:
+        try:
+            expiry = date.fromisoformat(expiry_text)
+        except ValueError:
+            errors["document_expiry"] = "Document expiry must be a real date (YYYY-MM-DD)."
+    if "document_expiry" in errors:
+        return errors
+    if expiry_rule == "none" and expiry is not None:
+        errors["document_expiry"] = f"A {label} has no expiry date."
+    elif expiry_rule == "required_future":
+        if expiry is None:
+            errors["document_expiry"] = f"Enter the expiry date of the {label}."
+        elif expiry <= today:
+            errors["document_expiry"] = f"The {label} has expired; the expiry date must be after today."
+    elif expiry_rule == "recent_3m":
+        if expiry is None:
+            errors["document_expiry"] = "Enter the bill date."
+        elif expiry > today:
+            errors["document_expiry"] = "The bill date cannot be in the future."
+        elif expiry < _months_ago(today, 3):
+            errors["document_expiry"] = "The bill must be dated within the last 3 months."
+    return errors
+
+
+def check_photo(data: bytes) -> tuple[tuple[int, int] | None, str]:
+    """(width, height) and a reason when the photo fails the size and shape checks, else ''.
+    Blur, brightness and blank-image checks run on the server."""
+    if not data:
+        return None, "The photo is empty."
+    if len(data) > PHOTO_MAX_BYTES:
+        return None, "The photo is larger than 2 MB."
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            fmt, size = img.format, img.size
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        return None, "The photo could not be read as an image."
+    if fmt not in ("PNG", "JPEG"):
+        return size, "The photo must be a PNG or JPEG image."
+    width, height = size
+    if min(width, height) < PHOTO_MIN_SIDE:
+        return size, f"The photo must be at least {PHOTO_MIN_SIDE} x {PHOTO_MIN_SIDE} pixels."
+    if max(width, height) > 2 * min(width, height):
+        return size, "The photo is too narrow or too wide (at most 2:1)."
+    return size, ""
+
+
+def _submit_onboarding(
+    client: ApiClient, fields: dict[str, str], photo: tuple[str, bytes, str] | None, found: dict[str, str]
+) -> None:
+    """Send the intake unless the pre-checks failed. Results, field errors and a notice go to session state
+    for the rerun that follows, so each error shows under its own field."""
+    st.session_state["kyc_errors"], st.session_state["kyc_notice"] = {}, ""
+    if found:
+        st.session_state["kyc_errors"] = found
+        st.session_state["kyc_notice"] = "Fix the fields marked above. Nothing was sent."
+        return
+    try:
+        with st.spinner("Screening..."):
+            st.session_state["kyc_last"] = client.onboarding_screen(fields, photo)
+    except ApiError as exc:
+        known = {k: v for k, v in exc.fields.items() if k in KYC_FORM_FIELDS}
+        other = {k: v for k, v in exc.fields.items() if k not in KYC_FORM_FIELDS}
+        st.session_state["kyc_errors"] = known
+        if exc.fields:
+            extra = "; ".join(f"{k}: {v}" for k, v in other.items())
+            st.session_state["kyc_notice"] = f"Screening rejected ({exc.status}). Fix the fields marked above." + (
+                f" {extra}" if extra else ""
+            )
+        else:
+            st.session_state["kyc_notice"] = f"Screening rejected ({exc.status}): {exc.detail}"
+    except httpx.HTTPError as exc:
+        st.session_state["kyc_notice"] = f"Screening failed: {type(exc).__name__}"
+
+
+KYC_FORM_FIELDS = frozenset(
+    {
+        "full_name", "mobile", "address", "country", "document_type", "issuing_country",
+        "document_expiry", "kyc_status", "id_verification", "photo",
+    }
+)
+
+
+def _decide(client: ApiClient, kyc_id: str, decision: str) -> dict:
+    try:
+        return client.onboarding_decide(kyc_id, decision)
+    except ApiError as exc:
+        st.error(f"{exc.status}: {exc.detail}")
+        return st.session_state.kyc_last
+
+
+main()  # Streamlit executes this file as a script on every interaction
