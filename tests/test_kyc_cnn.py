@@ -14,7 +14,7 @@ from app.kyc_cnn import (
     cosine,
 )
 from app.kyc_screening import load_watchlist
-from tests.test_kyc import ANALYST, OFFICER, SECRET, FakeRouter, photo_bytes, screen
+from tests.test_kyc import ANALYST, OFFICER, SECRET, FakeRouter, auth, photo_bytes, screen
 
 ENTRIES = load_watchlist()[:3]
 PHOTOS = {e.entity_id: e.entity_id.encode() for e in ENTRIES}  # fake "photos": the id bytes
@@ -164,3 +164,36 @@ def test_image_matches_carry_list_name_status_and_score_for_the_ui():
              "matches": [{"entity_id": "WL-001", "confidence": 0.91, "match_type": "image"}]}
     m = next(a for a in screen_profile(intake, load_watchlist(), image=image).attributes if a.attribute == "image").matches[0]
     assert m["list_name"] == "Volkov Meridian Holdings" and m["score"] == 0.91 and m["list_status"]
+
+
+# ------------------------------------------------------------------ watchlist reference photo route
+def test_match_carries_the_threshold():
+    result = screener({b"cust": [0.98, 0.1, 0]}).screen(b"cust")
+    assert result["threshold"] == 0.70 and result["matches"][0]["threshold"] == 0.70
+
+
+def test_api_match_exposes_threshold_to_the_ui(monkeypatch, tmp_path):
+    client = api_with(monkeypatch, tmp_path, "cnn", AnyFace())
+    m = image_attr(screen(client, photo=photo_bytes()).json())["matches"][0]
+    assert m["threshold"] == 0.70 and m["score"] == m["confidence"]
+
+
+def test_watchlist_photo_route_serves_known_entity_png(monkeypatch, tmp_path):
+    client = api_with(monkeypatch, tmp_path, "cnn", AnyFace())
+    r = client.get("/onboarding/watchlist-photo/WL-004", headers=auth(ANALYST, "analyst"))
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+    assert r.content[:8] == b"\x89PNG\r\n\x1a\n" and "no-store" in r.headers["cache-control"]
+    assert r.headers.get("x-content-type-options") == "nosniff"  # same security headers as other routes
+
+
+@pytest.mark.parametrize("bad", ["WL-999", "..%2F..%2F.env", "..%5Cdata", "%2e%2e/%2e%2e/app/api.py", "wl-004", "WL-004.png", "WL-004%00"])
+def test_watchlist_photo_route_rejects_unknown_ids_and_traversal(monkeypatch, tmp_path, bad):
+    client = api_with(monkeypatch, tmp_path, "cnn", AnyFace())
+    r = client.get(f"/onboarding/watchlist-photo/{bad}", headers=auth(ANALYST, "analyst"))
+    assert r.status_code == 404 and not r.content.startswith(b"\x89PNG")
+
+
+def test_watchlist_photo_route_needs_auth(monkeypatch, tmp_path):
+    client = api_with(monkeypatch, tmp_path, "cnn", AnyFace())
+    assert client.get("/onboarding/watchlist-photo/WL-004").status_code == 401
+    assert client.get("/onboarding/watchlist-photo/WL-004", headers={"Authorization": "Bearer nope"}).status_code == 401

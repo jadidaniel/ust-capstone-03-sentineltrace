@@ -5,6 +5,7 @@ API, which decides the role and returns a token; every later call sends that tok
 """
 
 import os
+import re
 from typing import Any
 
 import httpx
@@ -141,11 +142,34 @@ class ApiClient:
         self._raise(response)
         return response.json()
 
-    def onboarding_list(self) -> list[dict]:
-        return self._call("GET", "/onboarding")
+    def watchlist_photo(self, entity_id: str) -> bytes | None:
+        """Reference photo (PNG bytes) of a watchlist entity, or ``None`` when there is none or it cannot be read."""
+        if not self.token:
+            raise ApiError(401, "Not signed in")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", entity_id or ""):
+            return None  # never build a URL from an odd id
+        response = self.http.get(
+            f"/onboarding/watchlist-photo/{entity_id}", headers={"Authorization": f"Bearer {self.token}"}
+        )
+        if response.status_code == 404:
+            return None
+        self._raise(response)
+        return response.content
 
-    def onboarding_decide(self, kyc_id: str, decision: str) -> dict:
-        return self._call("POST", f"/onboarding/{kyc_id}/decision", json={"decision": decision})
+    def onboarding_list(self, alert: bool | None = None, decision: str | None = None) -> dict:
+        """Masked summaries ``{"items", "total", "pending_review"}``; optional alert and decision filters."""
+        params = {}
+        if alert is not None:
+            params["alert"] = "true" if alert else "false"
+        if decision:
+            params["decision"] = decision
+        return self._call("GET", "/onboarding", params=params or None)
+
+    def onboarding_get(self, kyc_id: str) -> dict:
+        return self._call("GET", f"/onboarding/{kyc_id}")
+
+    def onboarding_decide(self, kyc_id: str, decision: str, reason: str = "") -> dict:
+        return self._call("POST", f"/onboarding/{kyc_id}/decision", json={"decision": decision, "reason": reason})
 
     def onboarding_erase(self, kyc_id: str) -> dict:
         return self._call("DELETE", f"/onboarding/{kyc_id}")

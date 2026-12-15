@@ -440,6 +440,7 @@ def render_onboarding(client: ApiClient) -> None:
         "Synthetic data only. Name, address, photo and document are screened separately. "
         "A match is an alert for a human reviewer, not a finding of fact. No ID numbers are collected."
     )
+    render_onboarding_list(client)
     meta = onboarding_meta(client)
     errors: dict[str, str] = st.session_state.get("kyc_errors", {})
     today = date.today()
@@ -536,7 +537,7 @@ def render_onboarding(client: ApiClient) -> None:
         if not photo_issue:
             _field_error(errors, "photo")
 
-        if st.button("Screen customer", type="primary", key="kyc-submit"):
+        if st.button("Screen customer", type="primary", key="kyc-submit", disabled=bool(st.session_state.get("kyc_busy"))):
             fields = {
                 "full_name": full_name, "mobile": mobile, "address": address, "country": country or "",
                 "document_type": document_type, "issuing_country": issuing_country or "",
@@ -546,7 +547,10 @@ def render_onboarding(client: ApiClient) -> None:
             if photo_issue:
                 found["photo"] = photo_issue
             photo = (photo_file.name, photo_file.getvalue(), photo_file.type) if photo_file else None
-            _submit_onboarding(client, fields, photo, found)
+            previous_id = (st.session_state.get("kyc_last") or {}).get("id")
+            _submit_onboarding_once(client, fields, photo, found)
+            if (st.session_state.get("kyc_last") or {}).get("id") != previous_id:
+                _remember_customer_photo(photo)  # only for a new record, never re-attached to the previous one
             st.rerun()
         if notice := st.session_state.get("kyc_notice"):
             st.error(notice)
@@ -556,7 +560,8 @@ def render_onboarding(client: ApiClient) -> None:
         return
     result = record["result"]
     if result["alert"]:
-        st.warning("Alert: at least one attribute matched. A human reviewer must decide.")
+        triggers = alert_attribute_names(result["attributes"])
+        st.warning(f"Alert: {triggers or 'see attributes below'}. A human reviewer must decide.")
     else:
         st.success("No alert from name, address or photo screening. Review is still required before sign-off.")
     for note in result["notes"]:
@@ -565,29 +570,15 @@ def render_onboarding(client: ApiClient) -> None:
     cols = st.columns(len(result["attributes"]))
     for col, attr in zip(cols, result["attributes"]):
         with col.container(border=True):
-            st.markdown(f"**{ATTRIBUTE_LABELS.get(attr['attribute'], attr['attribute'])}**")
-            st.markdown(theme.nice(attr["status"]))
-            st.caption("Raises an alert" if attr["triggers_alert"] else "No alert from this attribute")
-            for m in attr["matches"]:
-                st.text(f"{m.get('list_name', m.get('entity_id', 'unknown'))} ({m.get('entity_id', '')})")
-                st.text(f"matched on: {m.get('matched_text', '')} · score {m.get('score', m.get('confidence', ''))} · {m.get('match_type', '')}")
-            if attr["note"]:
-                st.text(attr["note"])
+            show_attribute_card(attr)
+
+    render_face_comparison(client, record, result)
 
     with st.expander("Customer record (masked)"):
         st.json(record["customer"])
 
     kyc_id = record["id"]
-    if record["decision"]:
-        st.info(f"Decision: {record['decision']['decision']} by {record['decision']['by']}")
-    elif officer and result["alert"]:
-        col_a, col_b = st.columns(2)
-        if col_a.button("Clear (officer)", key=f"kyc-clear-{kyc_id}"):
-            st.session_state.kyc_last = _decide(client, kyc_id, "clear")
-            st.rerun()
-        if col_b.button("Escalate (officer)", key=f"kyc-escalate-{kyc_id}"):
-            st.session_state.kyc_last = _decide(client, kyc_id, "escalate")
-            st.rerun()
+    _render_kyc_decision(client, record, officer)
     if officer:
         with st.expander("Erase onboarding record"):
             sure = st.checkbox("I understand this cannot be undone", key=f"kyc-erase-ok-{kyc_id}")
@@ -598,6 +589,110 @@ def render_onboarding(client: ApiClient) -> None:
                     st.rerun()
                 except ApiError as exc:
                     st.error(f"{exc.status}: {exc.detail}")
+
+
+SIGNAL_LABELS = {
+    "token_order": "Word order differs",
+    "token": "Words match",
+    "initial": "Initials",
+    "initials": "Initials",
+    "spelling": "Spelling variant",
+    "phonetic": "Sounds alike",
+    "normalised": "Titles and suffixes ignored",
+    "components": "Address parts",
+    "house_number": "House number",
+    "postcode": "Postcode",
+}
+
+
+def attribute_label(attribute: str) -> str:
+    return ATTRIBUTE_LABELS.get(attribute, theme.nice(str(attribute)))
+
+
+def alert_attribute_names(attributes: list[dict]) -> str:
+    """'Name, Photo (image)': the attributes whose ``triggers_alert`` is set, in display order."""
+    return ", ".join(attribute_label(a["attribute"]) for a in attributes if a.get("triggers_alert"))
+
+
+def match_percent(match: dict) -> str:
+    """Score as a percentage from ``score`` or ``confidence`` (0-1; values above 1 are taken as percent)."""
+    raw = match.get("score", match.get("confidence"))
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return "n/a"
+    return f"{raw * 100 if raw <= 1 else raw:.0f}%"
+
+
+def signal_label(signal: str) -> str:
+    return SIGNAL_LABELS.get(signal, theme.nice(str(signal)))
+
+
+def show_match(m: dict) -> None:
+    """One match: list name and id, score, match type, matched text and the signals that fired as chips."""
+    name = m.get("list_name", m.get("entity_id", "unknown"))
+    ident = f" ({m['entity_id']})" if m.get("entity_id") and m.get("list_name") else ""
+    st.markdown(f"**{name}**{ident}")
+    chips = [theme.pill(match_percent(m), "danger")]
+    if m.get("match_type"):
+        chips.append(theme.pill(theme.nice(str(m["match_type"])), "info"))
+    chips += [theme.pill(signal_label(s), "neutral") for s in (m.get("signals") or [])]
+    theme.show_pills(*chips)
+    if m.get("matched_text"):
+        st.caption(f"Matched text: {m['matched_text']}")
+
+
+def show_attribute_card(attr: dict) -> None:
+    """Card body for one screened attribute, marked by status so an alert stands out."""
+    alert = bool(attr.get("triggers_alert"))
+    st.markdown(f"**{attribute_label(attr['attribute'])}**")
+    status = str(attr.get("status", ""))
+    tone = "danger" if alert else ("ok" if status == "no_match" else "neutral")
+    theme.show_pills(theme.pill(("Alert: " if alert else "") + theme.nice(status), tone))
+    st.caption("Raises an alert" if alert else "No alert from this attribute")
+    for m in attr.get("matches") or []:
+        show_match(m)
+    if attr.get("note"):
+        st.caption(attr["note"])
+
+
+def _remember_customer_photo(photo: tuple[str, bytes, str] | None) -> None:
+    """Keep the just-uploaded bytes in this session, tied to the new record id, for the face comparison.
+    Held in session state only (the API does not serve customer photos back); never logged."""
+    last = st.session_state.get("kyc_last")
+    if photo and last and last.get("photo_stored"):
+        st.session_state["kyc_photo"] = {"id": last["id"], "bytes": photo[1]}
+    else:
+        st.session_state.pop("kyc_photo", None)
+
+
+def render_face_comparison(client: ApiClient, record: dict, result: dict) -> None:
+    """Customer photo beside the watchlist reference photo for each image match, with score and threshold."""
+    attr = next((a for a in result["attributes"] if a["attribute"] == "image"), None)
+    matches = [m for m in (attr or {}).get("matches", []) if m.get("entity_id")]
+    if not matches:
+        return
+    held = st.session_state.get("kyc_photo") or {}
+    customer = held.get("bytes") if held.get("id") == record["id"] else None
+    st.markdown("**Face match: customer photo and watchlist reference**")
+    for m in matches:
+        score = m.get("score", m.get("confidence"))
+        threshold = m.get("threshold")
+        try:
+            reference = client.watchlist_photo(m["entity_id"])
+        except ApiError:
+            reference = None
+        left, right = st.columns(2)
+        if customer:
+            left.image(customer, caption="Customer upload", width=220)
+        else:
+            left.info("Customer photo is not available in this session.")
+        if reference:
+            right.image(reference, caption=f"Watchlist reference {m['entity_id']} ({m.get('list_name', 'unknown')})", width=220)
+        else:
+            right.info("No reference photo available for this entry.")
+        if score is not None and threshold is not None:
+            st.caption(f"Similarity {float(score):.2f} (threshold {float(threshold):.2f}). Triage signal only; a human decides.")
+        elif score is not None:
+            st.caption(f"Confidence {float(score):.2f} (vision-model estimate, no threshold). Triage signal only; a human decides.")
 
 
 def document_label(value: str) -> str:
@@ -789,12 +884,160 @@ KYC_FORM_FIELDS = frozenset(
 )
 
 
-def _decide(client: ApiClient, kyc_id: str, decision: str) -> dict:
+KYC_REASON_MIN = 10
+KYC_REASON_MAX = 500
+
+
+def _decide(client: ApiClient, kyc_id: str, decision: str, reason: str = "") -> dict:
     try:
-        return client.onboarding_decide(kyc_id, decision)
+        return client.onboarding_decide(kyc_id, decision, reason)
     except ApiError as exc:
-        st.error(f"{exc.status}: {exc.detail}")
+        st.error(exc.fields["reason"] if "reason" in exc.fields else f"{exc.status}: {exc.detail}")
         return st.session_state.kyc_last
+
+
+def _render_kyc_decision(client: ApiClient, record: dict, officer: bool) -> None:
+    """Decision area of an onboarding alert: the recorded decision and reason, or the officer's form
+    (reason text, confirmation, then Clear or Escalate), or a waiting note for analysts. Nothing is
+    ever decided automatically."""
+    decision = record.get("decision")
+    if decision:
+        st.info(f"Decision: {decision['decision']} by {decision['by']}")
+        if decision.get("reason"):
+            st.markdown("**Officer reason**")
+            st.text(decision["reason"])
+        return
+    if not record["result"]["alert"]:
+        return
+    if not officer:
+        st.info("Awaiting officer decision")
+        return
+    kyc_id = record["id"]
+    reason = st.text_area(
+        f"Reason for the decision ({KYC_REASON_MIN} to {KYC_REASON_MAX} characters, no personal data)",
+        key=f"kyc-reason-{kyc_id}",
+        max_chars=KYC_REASON_MAX,
+    )
+    length = len(reason.strip())
+    ready = KYC_REASON_MIN <= length <= KYC_REASON_MAX
+    if length and not ready:
+        st.caption(f"The reason needs at least {KYC_REASON_MIN} characters ({length} so far).")
+    confirmed = st.checkbox(
+        "I confirm this is my decision and the reason is accurate", key=f"kyc-confirm-{kyc_id}"
+    )
+    enabled = ready and confirmed
+    col_a, col_b = st.columns(2)
+    if col_a.button("Clear (officer)", key=f"kyc-clear-{kyc_id}", disabled=not enabled):
+        st.session_state.kyc_last = _decide(client, kyc_id, "clear", reason.strip())
+        if st.session_state.kyc_last.get("decision"):
+            st.rerun()  # on an error the message stays on screen instead
+    if col_b.button("Escalate (officer)", key=f"kyc-escalate-{kyc_id}", disabled=not enabled):
+        st.session_state.kyc_last = _decide(client, kyc_id, "escalate", reason.strip())
+        if st.session_state.kyc_last.get("decision"):
+            st.rerun()  # on an error the message stays on screen instead
+
+
+# ---------------------------------------------------------------- screened customers (list, open, reset)
+PENDING_DECISIONS = ("pending", "clear", "escalate")
+ALERT_FILTERS = {"All": None, "Alert": True, "No alert": False}
+
+
+def _clear_kyc_state() -> None:
+    """Drop every KYC widget key (``kyc-*``), the errors, the notice, the busy flag and the last result."""
+    for key in [k for k in st.session_state.keys() if isinstance(k, str) and k.startswith("kyc-")]:
+        del st.session_state[key]
+    for key in ("kyc_last", "kyc_errors", "kyc_notice", "kyc_busy", "kyc_last_sig"):
+        st.session_state.pop(key, None)
+
+
+def _open_onboarding(client: ApiClient) -> None:
+    """Selectbox callback: load the chosen record into the results view."""
+    kyc_id = st.session_state.get("kyc-open")
+    if not kyc_id:
+        return
+    try:
+        st.session_state["kyc_last"] = client.onboarding_get(kyc_id)
+        st.session_state["kyc_notice"] = ""
+        st.session_state["kyc_errors"] = {}
+        st.session_state.pop("kyc_last_sig", None)
+    except ApiError as exc:
+        st.session_state["kyc_notice"] = f"Could not open the record ({exc.status}): {exc.detail}"
+    except httpx.HTTPError as exc:
+        st.session_state["kyc_notice"] = f"Could not open the record: {type(exc).__name__}"
+
+
+def _submit_onboarding_once(
+    client: ApiClient, fields: dict[str, str], photo: tuple[str, bytes, str] | None, found: dict[str, str]
+) -> None:
+    """Double-submit guard around ``_submit_onboarding``: ignored while a screening is running, and an
+    identical submission of the result already on screen is not sent again."""
+    if st.session_state.get("kyc_busy"):
+        return
+    signature = (tuple(sorted(fields.items())), (photo[0], len(photo[1])) if photo else None)
+    if not found and st.session_state.get("kyc_last") and st.session_state.get("kyc_last_sig") == signature:
+        st.session_state["kyc_notice"] = "This customer was just screened. Use Screen another customer for a new one."
+        return
+    st.session_state["kyc_busy"] = True
+    try:
+        _submit_onboarding(client, fields, photo, found)
+    finally:
+        st.session_state["kyc_busy"] = False
+    if not found and not st.session_state.get("kyc_notice"):
+        st.session_state["kyc_last_sig"] = signature
+
+
+def render_onboarding_list(client: ApiClient) -> None:
+    """Screened customers: pending-review count, filters, a masked table, open one, and start a new one."""
+    head, action = st.columns([3, 1])
+    head.markdown("**Screened customers**")
+    action.button("Screen another customer", key="kyc-new", on_click=_clear_kyc_state)
+    f1, f2 = st.columns(2)
+    alert_label = f1.selectbox("Alert filter", list(ALERT_FILTERS), key="kyc-filter-alert")
+    decision = f2.selectbox(
+        "Decision filter", ["All", *PENDING_DECISIONS], format_func=theme.nice, key="kyc-filter-decision"
+    )
+    try:
+        listing = client.onboarding_list(
+            alert=ALERT_FILTERS[alert_label], decision=None if decision == "All" else decision
+        )
+    except (ApiError, httpx.HTTPError):
+        st.caption("The list of screened customers is unavailable right now.")
+        return
+    st.metric("Pending officer review", listing["pending_review"])
+    items = listing["items"]
+    if not items:
+        st.caption("No screened customers match." if listing["total"] else "No customers screened yet in this session.")
+        return
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "Screened": i["created"].replace("T", " ")[:19],
+                    "Customer (masked)": i["customer"],
+                    "Alert": "Yes" if i["alert"] else "No",
+                    **{
+                        ATTRIBUTE_LABELS.get(k, k): theme.nice(v) for k, v in i["attributes"].items()
+                    },
+                    "Decision": theme.nice(i["decision"]),
+                }
+                for i in items
+            ]
+        ),
+        hide_index=True,
+        width="stretch",
+    )
+    by_id = {i["id"]: i for i in items}
+    st.selectbox(
+        "Open a screened customer",
+        list(by_id),
+        index=None,
+        placeholder="Choose a row to load its result",
+        format_func=lambda k: f"{by_id[k]['created'].replace('T', ' ')[:19]} · {by_id[k]['customer']}"
+        + (" · alert" if by_id[k]["alert"] else ""),
+        key="kyc-open",
+        on_change=_open_onboarding,
+        args=(client,),
+    )
 
 
 main()  # Streamlit executes this file as a script on every interaction
