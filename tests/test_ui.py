@@ -166,7 +166,10 @@ def test_draft_shows_ai_label_hitl_flag_and_5ws_as_plain_text(app):
         assert label in shown
     captions = " ".join(c.value for c in app.caption)
     assert "T001" in captions and "AI-generated" in captions
-    assert app.json[0].value.find('"requires_compliance_hitl": true') >= 0
+    assert not app.json  # no raw JSON on screen; the flag is shown as a labelled fact
+    cards = " ".join(m.value for m in app.markdown if "cust-grid" in m.value)
+    assert "Human review required" in cards and "Yes, a Compliance Officer must approve" in cards
+    assert "AI-generated" in cards and "Case" in cards
 
 
 def test_analyst_has_no_approve_button_and_the_api_would_refuse_anyway(app, api):
@@ -255,8 +258,8 @@ def test_kyc_tab_screens_an_alias_customer_and_shows_an_alert(app):
     fill_document_if_required(app)
     click(app, "Screen customer")
     assert not app.exception
-    assert any(w.value.startswith("Alert:") for w in app.warning)
-    shown = " ".join(c.value for c in app.caption) + " " + text(app)
+    assert any("alert-banner" in m.value and "manual review required" in m.value for m in app.markdown)
+    shown = " ".join(c.value for c in app.caption) + " " + text(app) + " " + " ".join(m.value for m in app.markdown)
     assert "Ilse Marrow Kantor" in shown
     assert "98765" not in shown  # the raw mobile number is never rendered
 
@@ -510,7 +513,7 @@ def test_kyc_alias_alert_flow_works_with_the_meta_driven_form(api):
     fill_document_if_required(app)
     click(app, "Screen customer")
     assert not app.exception
-    assert any(w.value.startswith("Alert:") for w in app.warning)
+    assert any("alert-banner" in m.value and "manual review required" in m.value for m in app.markdown)
     assert "98765" not in " ".join(c.value for c in app.caption) + " " + text(app)
 
 

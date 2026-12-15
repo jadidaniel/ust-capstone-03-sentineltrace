@@ -71,28 +71,33 @@ def render_login(client: ApiClient) -> None:
     theme.inject_login()
     _, centre, _ = st.columns([1, 1.1, 1])
     with centre:
-        st.markdown(theme.login_wordmark(), unsafe_allow_html=True)
-        st.title(APP_TITLE)
-        theme.show_subtitle("Sign in to review flagged accounts and suspicious activity reports.")
-        if notice := st.session_state.pop("login_notice", ""):
-            st.info(notice)
-        with st.form("sign-in", border=True):
-            username = st.text_input("User name", autocomplete="username")
-            password = st.text_input("Password", type="password", autocomplete="current-password")
-            submitted = st.form_submit_button("Sign in", type="primary", use_container_width=True)
-        if submitted:
-            try:
-                client.login(username.strip(), password)
-                st.rerun()
-            except ApiError as exc:
-                st.error(exc.detail if exc.status in (401, 429) else f"Sign-in failed ({exc.status})")
-            except httpx.HTTPError:
-                st.error("The service is not reachable. Check that the API is running and try again.")
-        st.markdown(
-            '<div class="login-note">Demo accounts: analyst-1, analyst-2, officer-1, officer-2.<br>'
-            "Synthetic data only.</div>",
-            unsafe_allow_html=True,
-        )
+        slot = st.empty()  # the whole sign-in page lives here so it can be swapped out the moment sign-in works
+        with slot.container():
+            st.markdown(theme.login_wordmark(), unsafe_allow_html=True)
+            st.title(APP_TITLE)
+            theme.show_subtitle("Sign in to review flagged accounts and suspicious activity reports.")
+            if notice := st.session_state.pop("login_notice", ""):
+                st.info(notice)
+            with st.form("sign-in", border=True):
+                username = st.text_input("User name", autocomplete="username")
+                password = st.text_input("Password", type="password", autocomplete="current-password")
+                submitted = st.form_submit_button("Sign in", type="primary", use_container_width=True)
+            if submitted:
+                try:
+                    client.login(username.strip(), password)
+                except ApiError as exc:
+                    st.error(exc.detail if exc.status in (401, 429) else f"Sign-in failed ({exc.status})")
+                except httpx.HTTPError:
+                    st.error("The service is not reachable. Check that the API is running and try again.")
+                else:
+                    slot.empty()  # no lingering form while the workspace loads
+                    theme.show_working("Signing you in…", slot)
+                    st.rerun()
+            st.markdown(
+                '<div class="login-note">Demo accounts: analyst-1, analyst-2, officer-1, officer-2.<br>'
+                "Synthetic data only.</div>",
+                unsafe_allow_html=True,
+            )
 
 
 def render_sidebar(client: ApiClient) -> None:
@@ -125,6 +130,11 @@ PROVIDER_PILLS = {
 PROVIDER_CACHE_S = 30
 
 
+def load_ledger_views(client: ApiClient) -> tuple[list[dict], list[dict], list[dict]]:
+    """Findings, screening hits and masked transactions. Not cached: every run re-checks the session token."""
+    return client.findings(), client.screening(), client.transactions()
+
+
 def provider_pills(status: dict[str, str]) -> list[str]:
     """One pill per provider; an unrecognised word shows as a neutral 'unknown', never raw server text."""
     return [
@@ -148,6 +158,80 @@ def render_header(client: ApiClient | None = None) -> None:
     theme.show_pills(*provider_pills(cached[1]))
 
 
+TXN_HEADERS = {
+    "txn_id": "Transaction ID",
+    "date": "Date",
+    "account_id": "Account",
+    "counterparty": "Counterparty",
+    "txn_type": "Type",
+    "amount_usd": "Amount (USD)",
+    "channel": "Channel",
+    "memo": "Memo",
+}
+
+
+def transactions_frame(transactions: list[dict], accounts: list[str] | None = None) -> pd.DataFrame:
+    """Masked ledger rows with readable headers, optionally limited to the chosen accounts."""
+    rows = [t for t in transactions if not accounts or t.get("account_id") in accounts]
+    frame = pd.DataFrame(rows)
+    if frame.empty:
+        return pd.DataFrame(columns=list(TXN_HEADERS.values()))
+    ordered = [c for c in TXN_HEADERS if c in frame.columns] + [c for c in frame.columns if c not in TXN_HEADERS]
+    frame = frame[ordered].rename(columns={c: TXN_HEADERS.get(c, theme.nice(c)) for c in ordered})
+    if "Type" in frame:
+        frame["Type"] = frame["Type"].map(lambda v: theme.nice(str(v).lower()))
+    return frame
+
+
+def finding_summary(finding: dict, screening: list[dict]) -> str:
+    """Finding summary; for sanctions findings it also names the list entry matched by each transaction."""
+    if not str(finding.get("typology", "")).startswith("sanctions"):
+        return finding["summary"]
+    ids = set(finding.get("txn_ids", []))
+    matched = [
+        f"{h['txn_id']} matched {h['entity_name']} ({h['match_type']} {h['score']:.2f})"
+        for h in screening
+        if h["account_id"] == finding["account_id"] and h["txn_id"] in ids
+    ]
+    return finding["summary"] + (": " + "; ".join(matched) if matched else "")
+
+
+def customer_pairs(customer: dict) -> list[tuple[str, str]]:
+    """Labelled fields for the masked customer record (never the raw JSON)."""
+    return [
+        ("Full name", customer.get("full_name", "")),
+        ("Mobile (masked)", customer.get("mobile", "")),
+        ("Address", customer.get("address", "")),
+        ("Country", customer.get("country", "")),
+        ("Document", document_label(customer.get("document_type", "")) if customer.get("document_type") else ""),
+        ("Issuing country", customer.get("issuing_country", "")),
+        ("Document expiry", customer.get("document_expiry", "")),
+        ("KYC status", theme.nice(customer.get("kyc_status", "")) if customer.get("kyc_status") else ""),
+        ("ID verification", theme.nice(customer.get("id_verification", "")) if customer.get("id_verification") else ""),
+    ]
+
+
+def review_pairs(payload: dict, case: dict) -> list[tuple[str, str]]:
+    """Labelled facts about how a draft was made and who must review it (instead of the raw JSON)."""
+    status = "filed" if case.get("filed") else payload.get("status", "")
+    return [
+        ("AI-generated", "Yes" if payload.get("ai_generated") else "No"),
+        ("Human review required", "Yes, a Compliance Officer must approve" if payload.get("requires_compliance_hitl") else "No"),
+        ("Status", theme.STATUS_LABEL.get(status, theme.nice(status)) if status else ""),
+        ("Drafted via", payload.get("provider", "")),
+        ("Drafted by", payload.get("drafted_by", "")),
+        ("Approved by", payload.get("approved_by") or ""),
+        ("Labels", "; ".join(payload.get("labels", []))),
+        ("Cited transactions", ", ".join(payload.get("cited_txn_ids", []))),
+        ("Case", case.get("case_id", "")),
+    ]
+
+
+def selected_accounts(table: pd.DataFrame, rows: list[int]) -> list[str]:
+    """Accounts of the grid rows the user selected (sorted, unique). Out-of-range rows are ignored."""
+    return sorted({str(table.iloc[i]["Account"]) for i in rows if 0 <= i < len(table)})
+
+
 def render_findings(findings: list[dict], screening: list[dict], transactions: list[dict]) -> None:
     st.subheader("Detected typologies")
     m1, m2, m3, m4 = st.columns(4)
@@ -156,6 +240,7 @@ def render_findings(findings: list[dict], screening: list[dict], transactions: l
     m3.metric("High severity", sum(1 for f in findings if f["severity"] == "high"))
     m4.metric("Sanctions / PEP hits", len(screening))
     shown = findings
+    picked: list[str] = []
     if findings:
         f_account, f_typology, f_severity = st.columns(3)
         chosen = f_account.multiselect("Filter by account", sorted({f["account_id"] for f in findings}))
@@ -180,21 +265,41 @@ def render_findings(findings: list[dict], screening: list[dict], transactions: l
                         "Transactions": ", ".join(f["txn_ids"]),
                         "First seen": f.get("first_timestamp", ""),
                         "Last seen": f.get("last_timestamp", ""),
-                        "Summary": f["summary"],
+                        "Summary": finding_summary(f, screening),
                     }
-                    for f in shown
+                    for f in theme.sort_findings(shown)
                 ]
             )
-        st.dataframe(
+        event = st.dataframe(
             table.style.map(theme.severity_cell, subset=["Severity"]),
             width="stretch",
             hide_index=True,
             column_config={"Summary": st.column_config.TextColumn("Summary", width="large")},
+            on_select="rerun",
+            selection_mode="multi-row",
+            key="findings_grid",
         )
+        picked = selected_accounts(table, list(event.selection.rows))
     else:
         st.info("No typologies detected.")
-    with st.expander("Transactions (masked)", expanded=False):
-        st.dataframe(pd.DataFrame(transactions), width="stretch", hide_index=True)
+    with st.expander("Transactions (masked)", expanded=bool(picked)):
+        frame = transactions_frame(transactions, picked)
+        if picked:
+            st.caption(
+                f"Showing {len(frame)} of {len(transactions)} transactions for {', '.join(picked)}. "
+                "Clear the row selection above to see every account."
+            )
+        else:
+            st.caption(f"Showing all {len(frame)} transactions. Select a row above to see only that account's.")
+        st.dataframe(
+            frame,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "Amount (USD)": st.column_config.NumberColumn("Amount (USD)", format="$%.2f"),
+                "Memo": st.column_config.TextColumn("Memo", width="large"),
+            },
+        )
 
 
 def render_screening(screening: list[dict]) -> None:
@@ -211,13 +316,17 @@ def render_screening(screening: list[dict]) -> None:
         for h in screening
         if (not chosen or h["account_id"] in chosen) and (not chosen_match or h["match_type"] in chosen_match)
     ]
-    st.caption(f"Showing {len(shown)} of {len(screening)} hits")
+    st.caption(
+        f"Showing {len(shown)} of {len(screening)} hits. Each row is one transaction; the Findings tab groups "
+        "the same hits by account."
+    )
     st.dataframe(
         pd.DataFrame(
             [
                 {
                     "Account": h["account_id"],
                     "Transaction": h["txn_id"],
+                    "Date": h.get("timestamp", ""),
                     "Counterparty": h["counterparty"],
                     "List entry": h["entity_name"],
                     "Score": round(h["score"], 3),
@@ -251,6 +360,8 @@ def render_sar_tab(client: ApiClient, findings: list[dict], screening: list[dict
             except httpx.HTTPError as exc:  # provider failure or timeout; do not echo details
                 st.error(f"Draft failed: {type(exc).__name__}")
 
+    render_draft_failures(client)
+
     try:
         cases = client.list_cases()
     except (ApiError, httpx.HTTPError):
@@ -265,6 +376,45 @@ def render_sar_tab(client: ApiClient, findings: list[dict], screening: list[dict
     st.caption(" \u00b7 ".join(f"{theme.STATUS_LABEL.get(k, theme.nice(k))}: {n}" for k, n in counts.items()))
     for case in cases[::-1]:
         render_case(case, client, findings, screening, transactions)
+
+
+def render_draft_failures(client: ApiClient) -> None:
+    """Drafts still missing a W after the automatic re-ask: read-only, never approvable or exportable."""
+    try:
+        failures = client.draft_failures()
+    except (ApiError, httpx.HTTPError):
+        return
+    for item in failures[::-1]:
+        fid = item["case_id"]
+        with st.container(border=True):
+            theme.show_callout(
+                "danger",
+                f"Needs revision: account {item['account_id']}",
+                f"{item['reason']}. The model was asked once more and the draft is still incomplete. "
+                "It cannot be approved or exported. Regenerate it, or dismiss it.",
+            )
+            st.caption(f"Drafted via {item['provider']} · case {fid} · read-only")
+            for key, label in SECTION_LABELS.items():
+                if item["sections"].get(key):
+                    st.text(f"{label}: {item['sections'][key]}")
+                else:
+                    st.markdown(theme.pill(f"{label}: missing", "danger"), unsafe_allow_html=True)
+            a, b = st.columns(2)
+            if a.button("Regenerate draft", key=f"regen-{fid}", type="primary"):
+                try:
+                    with st.spinner("Running the three-agent pipeline..."):
+                        client.create_case(item["account_id"])
+                    st.rerun()
+                except ApiError as exc:
+                    st.error(f"Draft rejected ({exc.status}): {exc.detail}")
+                except httpx.HTTPError as exc:
+                    st.error(f"Draft failed: {type(exc).__name__}")
+            if b.button("Dismiss", key=f"dismiss-{fid}"):
+                try:
+                    client.dismiss_draft_failure(fid)
+                    st.rerun()
+                except ApiError as exc:
+                    st.error(f"{exc.status}: {exc.detail}")
 
 
 def render_evidence(account: str, cited: list[str], findings: list[dict], screening: list[dict], transactions: list[dict]) -> None:
@@ -328,6 +478,12 @@ def render_case(case: dict, client: ApiClient, findings: list[dict], screening: 
             if not officer:
                 st.caption("Waiting for a Compliance Officer to review this draft.")
             else:
+                st.button(
+                    "Export SAR (available after approval)",
+                    key=f"export-locked-{case_id}",
+                    disabled=True,
+                    help="A Compliance Officer must approve this draft before it can be exported.",
+                )
                 if st.toggle("Edit narrative (officer)", key=f"edit-on-{case_id}"):
                     st.caption("Edits are re-checked by the guardrails: citations, identifiers and links.")
                     text = st.text_area("Narrative", value=narrative_text(payload), height=220, key=f"text-{case_id}")
@@ -395,8 +551,8 @@ def render_case(case: dict, client: ApiClient, findings: list[dict], screening: 
             else:
                 st.caption("No audit events recorded.")
 
-        with st.expander("Technical record (AI label and review flag)"):
-            st.json(payload)
+        with st.expander("Review record (AI label and review flag)"):
+            theme.show_detail_card(review_pairs(payload, case))
 
 
 def main() -> None:
@@ -406,13 +562,13 @@ def main() -> None:
     if not client.signed_in:
         render_login(client)
         st.stop()
+    boot = st.empty()  # shown until the first data load finishes, so nothing stale is on screen
+    theme.show_working("Loading your workspace…", boot)
     render_sidebar(client)
     render_header(client)
 
     try:
-        findings = client.findings()
-        screening = client.screening()
-        transactions = client.transactions()
+        findings, screening, transactions = load_ledger_views(client)
     except ApiError as exc:
         if exc.status == 401:
             sign_out(client, "Your session has ended. Please sign in again.")
@@ -422,6 +578,7 @@ def main() -> None:
         st.error(f"API unavailable: {type(exc).__name__}")
         st.stop()
 
+    boot.empty()
     tab_findings, tab_screening, tab_sar, tab_kyc = st.tabs(TABS)
     with tab_findings:
         render_findings(findings, screening, transactions)
@@ -556,7 +713,13 @@ def render_onboarding(client: ApiClient) -> None:
         return
     result = record["result"]
     if result["alert"]:
-        st.warning("Alert: at least one attribute matched. A human reviewer must decide.")
+        hits = [a for a in result["attributes"] if a["triggers_alert"]]
+        names = ", ".join(ATTRIBUTE_LABELS.get(a["attribute"], a["attribute"]) for a in hits)
+        theme.show_alert_banner(
+            "Screening alert: manual review required",
+            f"Matched on: {names}. A match is an alert for a human reviewer, not a finding of fact. "
+            "A Compliance Officer must clear or escalate it.",
+        )
     else:
         st.success("No alert from name, address or photo screening. Review is still required before sign-off.")
     for note in result["notes"]:
@@ -564,18 +727,25 @@ def render_onboarding(client: ApiClient) -> None:
 
     cols = st.columns(len(result["attributes"]))
     for col, attr in zip(cols, result["attributes"]):
-        with col.container(border=True):
-            st.markdown(f"**{ATTRIBUTE_LABELS.get(attr['attribute'], attr['attribute'])}**")
-            st.markdown(theme.nice(attr["status"]))
-            st.caption("Raises an alert" if attr["triggers_alert"] else "No alert from this attribute")
-            for m in attr["matches"]:
-                st.text(f"{m.get('list_name', m.get('entity_id', 'unknown'))} ({m.get('entity_id', '')})")
-                st.text(f"matched on: {m.get('matched_text', '')} · score {m.get('score', m.get('confidence', ''))} · {m.get('match_type', '')}")
-            if attr["note"]:
-                st.text(attr["note"])
+        lines = []
+        for m in attr["matches"]:
+            lines.append(f"{m.get('list_name', m.get('entity_id', 'unknown'))} ({m.get('entity_id', '')})")
+            lines.append(
+                f"matched on: {m.get('matched_text', '')} · score {m.get('score', m.get('confidence', ''))} "
+                f"· {m.get('match_type', '')}"
+            )
+        if attr["note"]:
+            lines.append(attr["note"])
+        with col:
+            theme.show_attribute_card(
+                ATTRIBUTE_LABELS.get(attr["attribute"], attr["attribute"]),
+                theme.nice(attr["status"]),
+                bool(attr["triggers_alert"]),
+                lines,
+            )
 
-    with st.expander("Customer record (masked)"):
-        st.json(record["customer"])
+    st.markdown("**Customer (masked)**")
+    theme.show_detail_card(customer_pairs(record["customer"]))
 
     kyc_id = record["id"]
     if record["decision"]:

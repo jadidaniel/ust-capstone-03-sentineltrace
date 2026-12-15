@@ -150,6 +150,22 @@ input, textarea, [data-baseweb="select"] > div, [data-baseweb="input"] { border-
 .case-pills { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.4rem; }
 .working { background: #E8EFFD; color: #1E40AF; border: 1px solid #C9D8F7; border-radius: 10px; padding: 0.75rem 1rem;
   font-size: 0.9375rem; line-height: 1.5; margin: 0.4rem 0; }
+.alert-banner { display: flex; gap: 0.75rem; align-items: flex-start; background: #B42318; color: #FFFFFF; border-radius: 10px;
+  padding: 0.9rem 1.1rem; margin: 0.4rem 0 0.8rem 0; box-shadow: 0 0 0 3px #FDEBEA; }
+.alert-banner .alert-icon { font-size: 1.4rem; line-height: 1.1; }
+.alert-banner .alert-title { font-weight: 700; font-size: 1rem; letter-spacing: 0.02em; text-transform: uppercase; }
+.alert-banner .alert-body { font-size: 0.875rem; line-height: 1.5; margin-top: 0.1rem; }
+.alert-banner *, .alert-banner { color: #FFFFFF; }
+.attr-card { background: #FFFFFF; border: 1px solid #E3E7EE; border-left: 4px solid #17633F; border-radius: 10px; padding: 0.75rem 1rem; height: 100%; }
+.attr-card.attr-alert { border-color: #F3C9C5; border-left-color: #B42318; background: #FFF8F7; }
+.attr-title { font-weight: 650; font-size: 0.95rem; color: #14213D; margin-bottom: 0.35rem; }
+.attr-line { font-size: 0.8125rem; color: #475467; line-height: 1.5; margin-top: 0.3rem; overflow-wrap: anywhere; }
+[class*="st-key-kyc-escalate"] button { background: #B42318 !important; border-color: #B42318 !important; color: #FFFFFF !important; }
+[class*="st-key-kyc-escalate"] button:hover { background: #912018 !important; border-color: #912018 !important; }
+.cust-card { background: #FFFFFF; border: 1px solid #E3E7EE; border-radius: 10px; padding: 0.8rem 1.1rem; }
+.cust-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.7rem 1.5rem; margin: 0; }
+.cust-grid dt { font-size: 0.72rem; color: #667085; text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; }
+.cust-grid dd { margin: 0.1rem 0 0 0; font-size: 0.9rem; color: #14213D; overflow-wrap: anywhere; }
 
 /* ---- responsive ---- */
 [data-testid="stMetric"] { min-width: 10rem; }
@@ -428,6 +444,46 @@ def show_case_summary(
     meta: list[tuple[str, str]],
 ) -> None:
     st.markdown(case_summary(case_id, account_id, status_html, severity_html, meta), unsafe_allow_html=True)
+
+
+def alert_banner(title: str, body: str = "") -> str:
+    """High-visibility red banner for a screening alert. Text is escaped."""
+    text = f'<div class="alert-title">{html.escape(title)}</div>'
+    if body:
+        text += f'<div class="alert-body">{html.escape(body)}</div>'
+    return f'<div class="alert-banner" role="alert"><span class="alert-icon" aria-hidden="true">⚠</span><div>{text}</div></div>'
+
+
+def show_alert_banner(title: str, body: str = "") -> None:
+    st.markdown(alert_banner(title, body), unsafe_allow_html=True)
+
+
+def attribute_card(title: str, status: str, alert: bool, lines: list[str]) -> str:
+    """One screened attribute: red edge and an Alert pill when it raised an alert, green edge when clear."""
+    pill_html = pill("Alert", "danger", "⚠") if alert else pill("Clear", "ok")
+    body = "".join(f'<div class="attr-line">{html.escape(line)}</div>' for line in lines if line)
+    return (
+        f'<div class="attr-card{" attr-alert" if alert else ""}">'
+        f'<div class="attr-title">{html.escape(title)}</div>'
+        f'{pill_html} <span class="attr-line">{html.escape(status)}</span>{body}</div>'
+    )
+
+
+def show_attribute_card(title: str, status: str, alert: bool, lines: list[str]) -> None:
+    st.markdown(attribute_card(title, status, alert, lines), unsafe_allow_html=True)
+
+
+def detail_card(pairs: list[tuple[str, str]]) -> str:
+    """Label and value grid for a record (instead of raw JSON). Values are escaped; blanks show a dash."""
+    items = "".join(
+        f"<div><dt>{html.escape(str(k))}</dt><dd>{html.escape(str(v) if v not in (None, '') else chr(8212))}</dd></div>"
+        for k, v in pairs
+    )
+    return f'<div class="cust-card"><dl class="cust-grid">{items}</dl></div>'
+
+
+def show_detail_card(pairs: list[tuple[str, str]]) -> None:
+    st.markdown(detail_card(pairs), unsafe_allow_html=True)
 
 
 def working_notice(text: str) -> str:

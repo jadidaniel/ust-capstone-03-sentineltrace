@@ -46,6 +46,12 @@ PROMPT_TEMPLATE = (
 )
 
 
+RETRY_SUFFIX = (
+    " Your previous draft was missing these labelled parts: {missing}. "
+    "Rewrite the whole narrative with all five parts, each on its own line starting with its label and a colon."
+)
+
+
 def safe_account_ref(account_id: str) -> str:
     """Account ID for messages and spans: only a ledger-shaped ID is echoed (NFR-03, no raw values)."""
     return account_id if ACCOUNT_ID_RE.fullmatch(account_id or "") else "(unrecognised account reference)"
@@ -53,6 +59,38 @@ def safe_account_ref(account_id: str) -> str:
 
 class SARError(Exception):
     pass
+
+
+class SARMissingSections(SARError):
+    """The narrative parsed, but one or more of the five Ws is absent."""
+
+    def __init__(self, message: str, missing: tuple[str, ...]) -> None:
+        super().__init__(message)
+        self.missing = missing
+
+
+class SARDraftIncomplete(SARError):
+    """Still missing Ws after the single re-ask. Carries the guard-checked text so an analyst can see why.
+
+    Never approvable or exportable: it is not a SARDraft. The text is model output that already passed the
+    output guardrails (masked); it is shown read-only.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        missing: tuple[str, ...],
+        text: str,
+        sections: dict[str, str],
+        provider: str,
+        account_id: str,
+        case_id: str,
+        drafted_by: str,
+    ) -> None:
+        super().__init__(message)
+        self.missing, self.text, self.sections, self.provider = missing, text, sections, provider
+        self.account_id, self.case_id, self.drafted_by = account_id, case_id, drafted_by
 
 
 class SARPermissionError(SARError):
@@ -127,23 +165,46 @@ class SARAssistant:
             Document(f"txns-{account_id}", TENANT, txn_text, frozenset({analyst_id})),
             Document(f"findings-{account_id}", TENANT, finding_text, frozenset({analyst_id})),
         ]
-        ctx = GuardContext(
-            user_id=analyst_id,
-            tenant_id=TENANT,
-            prompt=PROMPT_TEMPLATE.format(account=account_id),
-            role="analyst",
-            action="summarize",
-            model=self.router.claude_model,
-            estimated_tokens=NARRATIVE_MAX_TOKENS + 1000,
-            documents=documents,
-            obo=OBOToken(analyst_id, "llm-router", frozenset({"summarize"}), time.time() + 300),
-        )
+        def attempt(prompt: str):
+            ctx = GuardContext(
+                user_id=analyst_id,
+                tenant_id=TENANT,
+                prompt=prompt,
+                role="analyst",
+                action="summarize",
+                model=self.router.claude_model,
+                estimated_tokens=NARRATIVE_MAX_TOKENS + 1000,
+                documents=documents,
+                obo=OBOToken(analyst_id, "llm-router", frozenset({"summarize"}), time.time() + 300),
+            )
+            result = self.pipeline.run(
+                ctx, lambda system, user_text: self._llm_call(system, user_text, case_id, analyst_id)
+            )
+            if result.status != "allowed" or result.text is None:
+                raise SARError(f"guardrail {result.blocked_by}: {result.reason}")
+            return result
 
-        result = self.pipeline.run(ctx, lambda system, user_text: self._llm_call(system, user_text, case_id, analyst_id))
-        if result.status != "allowed" or result.text is None:
-            raise SARError(f"guardrail {result.blocked_by}: {result.reason}")
-
-        cited, sections = self._check_narrative(result.text, txn_text, finding_text, known_ids)
+        prompt = PROMPT_TEMPLATE.format(account=account_id)
+        result = attempt(prompt)
+        try:
+            cited, sections = self._check_narrative(result.text, txn_text, finding_text, known_ids)
+        except SARMissingSections as first:
+            # One re-ask that names only the missing labels; the same guardrails run again.
+            retry_prompt = prompt + RETRY_SUFFIX.format(missing=", ".join(first.missing))
+            result = attempt(retry_prompt)
+            try:
+                cited, sections = self._check_narrative(result.text, txn_text, finding_text, known_ids)
+            except SARMissingSections as second:
+                raise SARDraftIncomplete(
+                    str(second),
+                    missing=second.missing,
+                    text=result.text,
+                    sections=parse_5ws(result.text),
+                    provider=result.provider or "unknown",
+                    account_id=account_id,
+                    case_id=case_id,
+                    drafted_by=analyst_id,
+                ) from None
         return SARDraft(
             draft_id=uuid.uuid4().hex[:12],
             account_id=account_id,
@@ -173,7 +234,7 @@ class SARAssistant:
         sections = parse_5ws(text)
         absent = missing_sections(sections)
         if absent:
-            raise SARError(f"narrative is missing 5W section(s): {', '.join(absent)}")
+            raise SARMissingSections(f"narrative is missing 5W section(s): {', '.join(absent)}", tuple(absent))
         return cited, sections
 
     def _llm_call(self, system: str, user_text: str, case_id: str, actor: str) -> tuple[str, str]:

@@ -98,6 +98,13 @@ class ApiClient:
     def list_cases(self) -> list[dict]:
         return self._call("GET", "/cases")
 
+    def draft_failures(self) -> list[dict]:
+        """Drafts that stayed incomplete after the automatic re-ask (read-only, not approvable)."""
+        return self._call("GET", "/draft-failures")
+
+    def dismiss_draft_failure(self, case_id: str) -> dict:
+        return self._call("DELETE", f"/draft-failures/{case_id}")
+
     def edit(self, case_id: str, narrative: str) -> dict:
         return self._call("POST", f"/cases/{case_id}/edit", json={"narrative": narrative})
 
