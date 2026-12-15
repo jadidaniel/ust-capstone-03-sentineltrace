@@ -875,3 +875,62 @@ def test_fr12_image_prompt_through_the_api_carries_no_name_address_or_mobile(tmp
     everything = " ".join(sent)
     for personal in ("Priya", "Sample", "Test Street", "Nowhere", "98765", "43210"):
         assert personal not in everything
+
+
+# ------------------------------------------------------------------ onboarding list (summaries)
+def test_onboarding_list_requires_a_token(api):
+    assert api.get("/onboarding").status_code == 401
+
+
+def test_onboarding_list_is_masked_filterable_and_counts_pending(api):
+    clean = screen(api).json()
+    alerting = screen(api, full_name="Ilse M. Kantor", address="9 Pine Crescent, Fictionville").json()
+    body = api.get("/onboarding", headers=auth(ANALYST, "analyst")).json()
+    assert body["total"] == 2 and body["pending_review"] == 1
+    rows = {r["id"]: r for r in body["items"]}
+    assert rows[alerting["id"]]["alert"] is True and rows[clean["id"]]["alert"] is False
+    assert rows[alerting["id"]]["customer"] == "I*** M*** K***"
+    assert set(rows[clean["id"]]["attributes"]) == {"name", "address", "image", "document"}
+    assert rows[clean["id"]]["decision"] == "pending" and rows[clean["id"]]["created"]
+    raw = api.get("/onboarding", headers=auth(ANALYST, "analyst")).text
+    for forbidden in ("Kantor", "Ilse", "Priya", "Sample", "98765", "Pine Crescent", "Fictionville"):
+        assert forbidden not in raw
+
+    only_alerts = api.get("/onboarding?alert=true", headers=auth(ANALYST, "analyst")).json()
+    assert [r["id"] for r in only_alerts["items"]] == [alerting["id"]] and only_alerts["pending_review"] == 1
+    no_alerts = api.get("/onboarding?alert=false", headers=auth(ANALYST, "analyst")).json()
+    assert [r["id"] for r in no_alerts["items"]] == [clean["id"]]
+
+    decided = api.post(
+        f"/onboarding/{alerting['id']}/decision", json={"decision": "escalate"}, headers=auth(OFFICER, "officer")
+    )
+    assert decided.status_code == 200
+    after = api.get("/onboarding", headers=auth(OFFICER, "officer")).json()
+    assert after["pending_review"] == 0
+    esc = api.get("/onboarding?decision=escalate", headers=auth(OFFICER, "officer")).json()
+    assert [r["id"] for r in esc["items"]] == [alerting["id"]]
+    pend = api.get("/onboarding?decision=pending", headers=auth(OFFICER, "officer")).json()
+    assert [r["id"] for r in pend["items"]] == [clean["id"]]
+    assert api.get("/onboarding?decision=clear", headers=auth(OFFICER, "officer")).json()["items"] == []
+
+
+def test_onboarding_list_rejects_unknown_filter_values(api):
+    assert api.get("/onboarding?decision=maybe", headers=auth(ANALYST, "analyst")).status_code == 422
+    assert api.get("/onboarding?alert=perhaps", headers=auth(ANALYST, "analyst")).status_code == 422
+
+
+def test_onboarding_list_shows_an_analyst_only_their_own_but_an_officer_all(api):
+    screen(api, user=ANALYST)
+    screen(api, user="analyst-2")
+    assert api.get("/onboarding", headers=auth(ANALYST, "analyst")).json()["total"] == 1
+    assert api.get("/onboarding", headers=auth("analyst-2", "analyst")).json()["total"] == 1
+    assert api.get("/onboarding", headers=auth(OFFICER, "officer")).json()["total"] == 2
+
+
+def test_onboarding_list_carries_security_headers_and_open_one_record_still_works(api):
+    rec = screen(api).json()
+    response = api.get("/onboarding", headers=auth(ANALYST, "analyst"))
+    assert response.headers.get("x-content-type-options") == "nosniff"
+    one = api.get(f"/onboarding/{rec['id']}", headers=auth(ANALYST, "analyst"))
+    assert one.status_code == 200 and one.json()["id"] == rec["id"]
+    assert api.get(f"/onboarding/{rec['id']}", headers=auth("analyst-2", "analyst")).status_code == 404
