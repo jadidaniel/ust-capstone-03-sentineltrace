@@ -461,6 +461,17 @@ def create_app(
         """Static lists for the onboarding form: countries, document types and rules, allowed values."""
         return meta
 
+    @app.get("/onboarding/watchlist-photo/{entity_id}")
+    def watchlist_photo(entity_id: str, _: Auth) -> Response:
+        """Reference photo of one watchlist entity, for the reviewer's side-by-side view.
+
+        The id is looked up in the loaded watchlist only (never used as a path), so anything else is a 404.
+        """
+        photo = watch_photos.get(entity_id)
+        if photo is None:
+            raise HTTPException(404, "watchlist photo not found")
+        return Response(photo, media_type="image/png", headers={"Cache-Control": "private, no-store"})
+
     @app.post("/onboarding/screen", status_code=201)
     def onboarding_screen(
         user: Auth,

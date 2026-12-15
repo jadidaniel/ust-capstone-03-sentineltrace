@@ -725,3 +725,71 @@ def test_the_primary_button_wraps_instead_of_clipping():
 
     css = theme.CSS if hasattr(theme, "CSS") else ""
     assert "min-height" in css and "overflow-wrap" in css
+
+
+# ---------------------------------------------------------------- face comparison (customer vs watchlist photo)
+def _face_record(match=True, threshold=0.7):
+    matches = [{"entity_id": "WL-004", "list_name": "Synthetic Person", "score": 0.93, "confidence": 0.93,
+                "match_type": "image", **({"threshold": threshold} if threshold else {})}] if match else []
+    return {"id": "kyc-1", "customer": {}, "decision": None, "photo_stored": True,
+            "result": {"alert": match, "notes": [], "attributes": [
+                {"attribute": "image", "triggers_alert": match, "status": "match" if match else "no_match",
+                 "matches": matches, "note": ""}]}}
+
+
+def _face_app(api, record, photo=b"", reference=b"", raises=False):
+    client = ApiClient(http=api)
+    client.onboarding_meta = lambda: META
+
+    def ref(entity_id):
+        if raises:
+            raise ApiError(502, "down")
+        return reference or None
+
+    client.watchlist_photo = ref
+    at = AppTest.from_file(str(UI), default_timeout=60)
+    at.session_state["api_client"] = client
+    at.run()
+    sign_in(at, "analyst-1")
+    at.session_state["kyc_last"] = record
+    if photo:
+        at.session_state["kyc_photo"] = {"id": record["id"], "bytes": photo}
+    at.run()
+    return at
+
+
+def test_face_match_shows_both_photos_with_score_and_threshold(api):
+    at = _face_app(api, _face_record(), photo=png(64, 64), reference=png(64, 64, (10, 20, 30)))
+    assert not at.exception
+    captions = [c.value for c in at.caption]
+    assert any("Similarity 0.93 (threshold 0.70)" in c for c in captions)
+    assert "Face match: customer photo and watchlist reference" in " ".join(m.value for m in at.markdown)
+
+
+def test_face_comparison_falls_back_without_photos(api):
+    at = _face_app(api, _face_record(), photo=b"", reference=b"")
+    assert not at.exception
+    infos = " ".join(i.value for i in at.info)
+    assert "Customer photo is not available" in infos and "No reference photo available" in infos
+
+
+def test_face_comparison_survives_reference_route_error_and_stale_photo(api):
+    at = _face_app(api, _face_record(), photo=png(64, 64), raises=True)
+    assert not at.exception and "No reference photo available" in " ".join(i.value for i in at.info)
+    at.session_state["kyc_photo"] = {"id": "other", "bytes": png(64, 64)}  # photo of another record is never shown
+    at.run()
+    assert "Customer photo is not available" in " ".join(i.value for i in at.info)
+
+
+def test_no_face_comparison_when_no_image_match(api):
+    at = _face_app(api, _face_record(match=False), photo=png(64, 64))
+    assert not at.exception
+    assert "Face match: customer photo" not in " ".join(m.value for m in at.markdown)
+
+
+def test_api_client_watchlist_photo_rejects_odd_ids_and_maps_404(api):
+    client = ApiClient(http=api)
+    client.login("analyst-1", PASSWORD)
+    assert client.watchlist_photo("../../etc/passwd") is None and client.watchlist_photo("") is None
+    assert client.watchlist_photo("WL-999") is None
+    assert client.watchlist_photo("WL-004")[:4] == b"\x89PNG"
