@@ -688,3 +688,108 @@ def test_the_primary_button_wraps_instead_of_clipping():
 
     css = theme.CSS if hasattr(theme, "CSS") else ""
     assert "min-height" in css and "overflow-wrap" in css
+
+
+# ---------------------------------------------------------------- screened customers list (KYC tab)
+def kyc_rows(at):
+    """The screened-customers table (other tabs have their own dataframes), or None when it is not shown."""
+    return next((df.value for df in at.dataframe if "Customer (masked)" in df.value.columns), None)
+
+
+def screen_customer(at, name, address=""):
+    widget(at.text_input, "Full name").set_value(name)
+    widget(at.text_input, "Mobile number (stored masked)").set_value("+91 98765 43210")
+    if address:
+        widget(at.text_input, "Address").set_value(address)
+    widget(at.selectbox, "Country").select("IN")
+    fill_document_if_required(at)
+    click(at, "Screen customer")
+
+
+def test_kyc_list_shows_masked_rows_and_pending_count_after_screening(api):
+    app = kyc_app(api)
+    assert any(m.label == "Pending officer review" and m.value == "0" for m in app.metric)
+    screen_customer(app, "Ilse M. Kantor")
+    assert not app.exception
+    assert any(m.label == "Pending officer review" and m.value == "1" for m in app.metric)
+    table = str(kyc_rows(app).to_dict())
+    assert "I*** M*** K***" in table and "Kantor" not in table and "98765" not in table
+
+
+def test_kyc_selecting_a_row_loads_it_and_a_second_customer_does_not_lose_the_first(api):
+    app = kyc_app(api)
+    screen_customer(app, "Ilse M. Kantor")
+    first_id = app.session_state["kyc_last"]["id"]
+    click(app, "Screen another customer")
+    assert "kyc_last" not in app.session_state
+    screen_customer(app, "Priya Sample")
+    assert app.session_state["kyc_last"]["id"] != first_id
+    assert not any(w.value.startswith("Alert:") for w in app.warning)
+    widget(app.selectbox, "Open a screened customer").select(first_id)
+    app.run()
+    assert app.session_state["kyc_last"]["id"] == first_id
+    assert any(w.value.startswith("Alert:") for w in app.warning)
+
+
+def test_kyc_list_filters_narrow_the_table(api):
+    app = kyc_app(api)
+    screen_customer(app, "Ilse M. Kantor")
+    click(app, "Screen another customer")
+    screen_customer(app, "Priya Sample")
+    assert len(kyc_rows(app)) == 2
+    widget(app.selectbox, "Alert filter").select("Alert")
+    app.run()
+    assert len(kyc_rows(app)) == 1
+    widget(app.selectbox, "Alert filter").select("No alert")
+    app.run()
+    assert len(kyc_rows(app)) == 1
+    widget(app.selectbox, "Decision filter").select("escalate")
+    app.run()
+    assert kyc_rows(app) is None  # nothing matches; an empty-state caption shows instead
+
+
+def test_screen_another_customer_clears_form_errors_notice_and_result(api):
+    app = kyc_app(api)
+    widget(app.text_input, "Full name").set_value("Ilse 2 Kantor")
+    click(app, "Screen customer")
+    assert app.session_state["kyc_errors"] and app.session_state["kyc_notice"]
+    click(app, "Screen another customer")
+    assert widget(app.text_input, "Full name").value == ""
+    assert not app.session_state["kyc_errors"] if "kyc_errors" in app.session_state else True
+    assert "kyc_notice" not in app.session_state and "kyc_last" not in app.session_state
+    screen_customer(app, "Ilse M. Kantor")
+    assert "kyc_last" in app.session_state
+    click(app, "Screen another customer")
+    assert widget(app.text_input, "Full name").value == ""
+    assert "kyc_last" not in app.session_state and not any(w.value.startswith("Alert:") for w in app.warning)
+
+
+def test_screen_button_does_not_submit_twice_for_the_same_customer(api):
+    app = kyc_app(api)
+    calls = count_screen_calls(app)
+    screen_customer(app, "Priya Sample")
+    assert len(calls) == 1
+    click(app, "Screen customer")  # a second click on the unchanged form
+    assert len(calls) == 1
+    assert "just screened" in app.session_state["kyc_notice"]
+    click(app, "Screen another customer")
+    screen_customer(app, "Priya Sample")
+    assert len(calls) == 2  # a new customer entry may repeat the same data deliberately
+
+
+def test_screen_button_is_ignored_while_a_screening_is_in_flight(api):
+    app = kyc_app(api)
+    calls = count_screen_calls(app)
+    app.session_state["kyc_busy"] = True
+    widget(app.text_input, "Full name").set_value("Priya Sample")
+    widget(app.text_input, "Mobile number (stored masked)").set_value("+91 98765 43210")
+    app.run()
+    assert next(b for b in app.button if b.label == "Screen customer").disabled
+    assert calls == []
+
+
+def test_analyst_list_is_empty_for_a_fresh_session_and_the_api_client_filters(api):
+    app = kyc_app(api)
+    assert kyc_rows(app) is None
+    client = app.session_state["api_client"]
+    assert client.onboarding_list(alert=True, decision="pending")["items"] == []

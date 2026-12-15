@@ -23,10 +23,11 @@ import threading
 import time
 import uuid
 from dataclasses import asdict
-from typing import Annotated, Any
+from datetime import datetime, timezone
+from typing import Annotated, Any, Literal
 
 import jwt
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi import Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -155,6 +156,12 @@ def _case_view(result: PipelineResult, store: CaseStore) -> dict[str, Any]:
         "submitted_to_regulator": False,  # never automatic; out of scope (PRD)
         "payload": result.payload(),
     }
+
+
+def mask_person_name(name: str) -> str:
+    """'Priya Sample' -> 'P*** S***': enough for an analyst to tell rows apart, no usable name."""
+    parts = [p for p in name.split() if p]
+    return " ".join(p[0] + "***" for p in parts) or "***"
 
 
 def create_app(
@@ -425,6 +432,7 @@ def create_app(
         return {
             "id": rec["id"],
             "owner": rec["owner"],
+            "created": rec.get("created", ""),
             "customer": {
                 "full_name": intake.full_name,
                 "mobile": intake.mobile_masked,  # masked at intake; the raw number is never kept
@@ -439,6 +447,18 @@ def create_app(
             "result": rec["result"].as_dict(),
             "photo_stored": rec["photo"] is not None,
             "decision": rec["decision"],
+        }
+
+    def onboard_summary(rec: dict[str, Any]) -> dict[str, Any]:
+        result = rec["result"]
+        decided = rec["decision"]["decision"] if rec["decision"] else "pending"
+        return {
+            "id": rec["id"],
+            "created": rec["created"],
+            "customer": mask_person_name(rec["intake"].full_name),
+            "alert": bool(result.alert),
+            "attributes": {a.attribute: a.status for a in result.attributes},
+            "decision": decided,
         }
 
     def visible_onboarding(kyc_id: str, user: User) -> dict[str, Any]:
@@ -527,6 +547,7 @@ def create_app(
             rec = {
                 "id": kyc_id,
                 "owner": user.user_id,
+                "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "intake": intake,
                 "photo": photo_bytes,
                 "result": result,
@@ -537,10 +558,27 @@ def create_app(
         return onboard_view(rec)
 
     @app.get("/onboarding")
-    def list_onboarding(user: Auth) -> list[dict[str, Any]]:
+    def list_onboarding(
+        user: Auth,
+        alert: bool | None = Query(None),
+        decision: Literal["pending", "clear", "escalate"] | None = Query(None),
+    ) -> dict[str, Any]:
+        """Summaries of the onboarding records this user may see (officers: all; analysts: their own).
+
+        Only a masked name, per-attribute statuses and the decision state are returned; open one record with
+        ``GET /onboarding/{id}``. ``pending_review`` counts visible alerts with no officer decision yet and
+        ignores the filters.
+        """
         with onboarding_lock:
-            recs = list(onboarding.values())
-        return [onboard_view(r) for r in recs if user.role == "officer" or r["owner"] == user.user_id]
+            recs = [r for r in onboarding.values() if user.role == "officer" or r["owner"] == user.user_id]
+        rows = [onboard_summary(r) for r in recs]
+        rows.sort(key=lambda row: row["created"], reverse=True)
+        pending = sum(1 for row in rows if row["alert"] and row["decision"] == "pending")
+        items = [
+            row for row in rows
+            if (alert is None or row["alert"] is alert) and (decision is None or row["decision"] == decision)
+        ]
+        return {"items": items, "total": len(rows), "pending_review": pending}
 
     @app.get("/onboarding/{kyc_id}")
     def get_onboarding(kyc_id: str, user: Auth) -> dict[str, Any]:

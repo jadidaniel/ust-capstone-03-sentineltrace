@@ -141,8 +141,17 @@ class ApiClient:
         self._raise(response)
         return response.json()
 
-    def onboarding_list(self) -> list[dict]:
-        return self._call("GET", "/onboarding")
+    def onboarding_list(self, alert: bool | None = None, decision: str | None = None) -> dict:
+        """Masked summaries ``{"items", "total", "pending_review"}``; optional alert and decision filters."""
+        params = {}
+        if alert is not None:
+            params["alert"] = "true" if alert else "false"
+        if decision:
+            params["decision"] = decision
+        return self._call("GET", "/onboarding", params=params or None)
+
+    def onboarding_get(self, kyc_id: str) -> dict:
+        return self._call("GET", f"/onboarding/{kyc_id}")
 
     def onboarding_decide(self, kyc_id: str, decision: str) -> dict:
         return self._call("POST", f"/onboarding/{kyc_id}/decision", json={"decision": decision})

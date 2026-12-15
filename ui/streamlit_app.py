@@ -440,6 +440,7 @@ def render_onboarding(client: ApiClient) -> None:
         "Synthetic data only. Name, address, photo and document are screened separately. "
         "A match is an alert for a human reviewer, not a finding of fact. No ID numbers are collected."
     )
+    render_onboarding_list(client)
     meta = onboarding_meta(client)
     errors: dict[str, str] = st.session_state.get("kyc_errors", {})
     today = date.today()
@@ -536,7 +537,7 @@ def render_onboarding(client: ApiClient) -> None:
         if not photo_issue:
             _field_error(errors, "photo")
 
-        if st.button("Screen customer", type="primary", key="kyc-submit"):
+        if st.button("Screen customer", type="primary", key="kyc-submit", disabled=bool(st.session_state.get("kyc_busy"))):
             fields = {
                 "full_name": full_name, "mobile": mobile, "address": address, "country": country or "",
                 "document_type": document_type, "issuing_country": issuing_country or "",
@@ -546,7 +547,7 @@ def render_onboarding(client: ApiClient) -> None:
             if photo_issue:
                 found["photo"] = photo_issue
             photo = (photo_file.name, photo_file.getvalue(), photo_file.type) if photo_file else None
-            _submit_onboarding(client, fields, photo, found)
+            _submit_onboarding_once(client, fields, photo, found)
             st.rerun()
         if notice := st.session_state.get("kyc_notice"):
             st.error(notice)
@@ -795,6 +796,109 @@ def _decide(client: ApiClient, kyc_id: str, decision: str) -> dict:
     except ApiError as exc:
         st.error(f"{exc.status}: {exc.detail}")
         return st.session_state.kyc_last
+
+
+# ---------------------------------------------------------------- screened customers (list, open, reset)
+PENDING_DECISIONS = ("pending", "clear", "escalate")
+ALERT_FILTERS = {"All": None, "Alert": True, "No alert": False}
+
+
+def _clear_kyc_state() -> None:
+    """Drop every KYC widget key (``kyc-*``), the errors, the notice, the busy flag and the last result."""
+    for key in [k for k in st.session_state.keys() if isinstance(k, str) and k.startswith("kyc-")]:
+        del st.session_state[key]
+    for key in ("kyc_last", "kyc_errors", "kyc_notice", "kyc_busy", "kyc_last_sig"):
+        st.session_state.pop(key, None)
+
+
+def _open_onboarding(client: ApiClient) -> None:
+    """Selectbox callback: load the chosen record into the results view."""
+    kyc_id = st.session_state.get("kyc-open")
+    if not kyc_id:
+        return
+    try:
+        st.session_state["kyc_last"] = client.onboarding_get(kyc_id)
+        st.session_state["kyc_notice"] = ""
+        st.session_state["kyc_errors"] = {}
+        st.session_state.pop("kyc_last_sig", None)
+    except ApiError as exc:
+        st.session_state["kyc_notice"] = f"Could not open the record ({exc.status}): {exc.detail}"
+    except httpx.HTTPError as exc:
+        st.session_state["kyc_notice"] = f"Could not open the record: {type(exc).__name__}"
+
+
+def _submit_onboarding_once(
+    client: ApiClient, fields: dict[str, str], photo: tuple[str, bytes, str] | None, found: dict[str, str]
+) -> None:
+    """Double-submit guard around ``_submit_onboarding``: ignored while a screening is running, and an
+    identical submission of the result already on screen is not sent again."""
+    if st.session_state.get("kyc_busy"):
+        return
+    signature = (tuple(sorted(fields.items())), (photo[0], len(photo[1])) if photo else None)
+    if not found and st.session_state.get("kyc_last") and st.session_state.get("kyc_last_sig") == signature:
+        st.session_state["kyc_notice"] = "This customer was just screened. Use Screen another customer for a new one."
+        return
+    st.session_state["kyc_busy"] = True
+    try:
+        _submit_onboarding(client, fields, photo, found)
+    finally:
+        st.session_state["kyc_busy"] = False
+    if not found and not st.session_state.get("kyc_notice"):
+        st.session_state["kyc_last_sig"] = signature
+
+
+def render_onboarding_list(client: ApiClient) -> None:
+    """Screened customers: pending-review count, filters, a masked table, open one, and start a new one."""
+    head, action = st.columns([3, 1])
+    head.markdown("**Screened customers**")
+    action.button("Screen another customer", key="kyc-new", on_click=_clear_kyc_state)
+    f1, f2 = st.columns(2)
+    alert_label = f1.selectbox("Alert filter", list(ALERT_FILTERS), key="kyc-filter-alert")
+    decision = f2.selectbox(
+        "Decision filter", ["All", *PENDING_DECISIONS], format_func=theme.nice, key="kyc-filter-decision"
+    )
+    try:
+        listing = client.onboarding_list(
+            alert=ALERT_FILTERS[alert_label], decision=None if decision == "All" else decision
+        )
+    except (ApiError, httpx.HTTPError):
+        st.caption("The list of screened customers is unavailable right now.")
+        return
+    st.metric("Pending officer review", listing["pending_review"])
+    items = listing["items"]
+    if not items:
+        st.caption("No screened customers match." if listing["total"] else "No customers screened yet in this session.")
+        return
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "Screened": i["created"].replace("T", " ")[:19],
+                    "Customer (masked)": i["customer"],
+                    "Alert": "Yes" if i["alert"] else "No",
+                    **{
+                        ATTRIBUTE_LABELS.get(k, k): theme.nice(v) for k, v in i["attributes"].items()
+                    },
+                    "Decision": theme.nice(i["decision"]),
+                }
+                for i in items
+            ]
+        ),
+        hide_index=True,
+        width="stretch",
+    )
+    by_id = {i["id"]: i for i in items}
+    st.selectbox(
+        "Open a screened customer",
+        list(by_id),
+        index=None,
+        placeholder="Choose a row to load its result",
+        format_func=lambda k: f"{by_id[k]['created'].replace('T', ' ')[:19]} · {by_id[k]['customer']}"
+        + (" · alert" if by_id[k]["alert"] else ""),
+        key="kyc-open",
+        on_change=_open_onboarding,
+        args=(client,),
+    )
 
 
 main()  # Streamlit executes this file as a script on every interaction
