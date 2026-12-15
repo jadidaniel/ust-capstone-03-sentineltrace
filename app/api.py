@@ -58,7 +58,9 @@ from app.kyc_screening import (
     MAX_PHOTO_BYTES,
 )
 from app.llm_router import LLMRouter
-from app.sar_assistant import SARError, SARPermissionError, SARStateError, safe_account_ref
+from app.sar_assistant import SARDraftIncomplete, SARError, SARPermissionError, SARStateError, safe_account_ref
+
+MAX_DRAFT_FAILURES = 50
 
 ROLES = ("analyst", "officer")
 TOKEN_TTL_S = 3600
@@ -116,10 +118,44 @@ class CaseStore:
         self._lock = threading.Lock()
         self._cases: dict[str, PipelineResult] = {}
         self._filed: dict[str, str] = {}  # case_id -> officer who filed it
+        self._failures: dict[str, dict[str, Any]] = {}  # drafts that failed the 5W check (read-only, never approvable)
 
     def add(self, result: PipelineResult) -> None:
         with self._lock:
             self._cases[result.case_id] = result
+            # A good draft replaces that analyst's earlier failures for the same account.
+            for fid in [
+                k for k, v in self._failures.items()
+                if v["account_id"] == result.account_id and v["drafted_by"] == result.draft.drafted_by
+            ]:
+                del self._failures[fid]
+
+    def add_failure(self, exc: SARDraftIncomplete) -> dict[str, Any]:
+        record = {
+            "case_id": exc.case_id,
+            "account_id": exc.account_id,
+            "drafted_by": exc.drafted_by,
+            "provider": exc.provider,
+            "reason": str(exc),
+            "missing": list(exc.missing),
+            "sections": dict(exc.sections),
+            "text": exc.text[:4000],
+            "status": "needs_revision",
+            "requires_compliance_hitl": True,
+        }
+        with self._lock:
+            self._failures[exc.case_id] = record
+            while len(self._failures) > MAX_DRAFT_FAILURES:
+                del self._failures[next(iter(self._failures))]
+        return record
+
+    def failures(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self._failures.values())
+
+    def dismiss_failure(self, case_id: str) -> bool:
+        with self._lock:
+            return self._failures.pop(case_id, None) is not None
 
     def get(self, case_id: str) -> PipelineResult | None:
         with self._lock:
@@ -346,10 +382,28 @@ def create_app(
             raise HTTPException(403, "account is not assigned to this user")
         try:
             result = pipeline.run(body.account_id, user.user_id)
+        except SARDraftIncomplete as exc:
+            store.add_failure(exc)  # keep it so the analyst can see what failed and regenerate
+            raise HTTPException(400, str(exc))
         except SARError as exc:
             raise HTTPException(400, str(exc))
         store.add(result)
         return _case_view(result, store)
+
+    @app.get("/draft-failures")
+    def draft_failures(user: Auth) -> list[dict[str, Any]]:
+        """Drafts that stayed incomplete after one re-ask. Analysts see their own; officers see all."""
+        return [f for f in store.failures() if user.role == "officer" or f["drafted_by"] == user.user_id]
+
+    @app.delete("/draft-failures/{case_id}")
+    def dismiss_draft_failure(case_id: str, user: Auth) -> dict[str, str]:
+        mine = next(
+            (f for f in store.failures() if f["case_id"] == case_id and (user.role == "officer" or f["drafted_by"] == user.user_id)),
+            None,
+        )
+        if mine is None or not store.dismiss_failure(case_id):
+            raise HTTPException(404, "not found")
+        return {"status": "dismissed", "case_id": case_id}
 
     @app.get("/cases")
     def list_cases(user: Auth) -> list[dict[str, Any]]:

@@ -139,3 +139,27 @@ def test_api_exports_spans_to_the_collector_without_the_proxy():
 def test_otlp_exporter_is_pinned_in_requirements():
     lines = (ROOT / "requirements.txt").read_text(encoding="utf-8-sig").splitlines()
     assert any(re.fullmatch(r"opentelemetry-exporter-otlp-proto-http==\S+", line.strip()) for line in lines)
+
+
+def test_squid_logs_to_a_file_the_proxy_user_can_write():
+    """/dev/stdout is not writable by squid's unprivileged user in Docker; the proxy crash-looped on it."""
+    squid = (ROOT / "policies" / "squid.conf").read_text(encoding="utf-8")
+    assert "/dev/stdout" not in squid and "/var/log/squid/" in squid
+
+
+def test_api_service_names_the_internal_ollama_host_for_the_p03_startup_check():
+    assert SERVICES["api"]["environment"]["OLLAMA_INTERNAL_HOSTS"] == "ollama"
+
+
+def test_image_ships_the_mcp_config_the_p15_startup_check_reads():
+    assert re.search(r"^COPY\s+\.mcp\.json\s", DOCKERFILE, re.M)
+    assert ".mcp.json" not in (ROOT / ".dockerignore").read_text(encoding="utf-8").split()
+
+
+def test_image_ships_the_cnn_engine_and_its_weights_without_a_runtime_download():
+    assert re.search(r"pip install .*torch", DOCKERFILE) and "facenet-pytorch==2.6.0" in DOCKERFILE
+    assert "--no-deps" in DOCKERFILE  # facenet-pytorch pins an old torch; install it without dependencies
+    # The weights are fetched in a build step, before the non-root USER line, so the container needs no internet.
+    fetch = DOCKERFILE.index("fetch_face_model.py")
+    assert re.search(r"^RUN\s+python\s+scripts/fetch_face_model\.py", DOCKERFILE, re.M)
+    assert fetch < DOCKERFILE.index("USER 10001")

@@ -89,6 +89,15 @@ def click(at, label):
     at.run()
 
 
+def alert_banner_text(at):
+    """Text of the red KYC alert banner ('' when there is none)."""
+    return " ".join(m.value for m in at.markdown if 'class="alert-banner"' in m.value)
+
+
+def has_alert(at):
+    return bool(alert_banner_text(at))
+
+
 def text(at):
     return " ".join(e.value for e in at.text)
 
@@ -166,7 +175,10 @@ def test_draft_shows_ai_label_hitl_flag_and_5ws_as_plain_text(app):
         assert label in shown
     captions = " ".join(c.value for c in app.caption)
     assert "T001" in captions and "AI-generated" in captions
-    assert app.json[0].value.find('"requires_compliance_hitl": true') >= 0
+    assert not app.json  # no raw JSON on screen; the flag is shown as a labelled fact
+    cards = " ".join(m.value for m in app.markdown if "cust-grid" in m.value)
+    assert "Human review required" in cards and "Yes, a Compliance Officer must approve" in cards
+    assert "AI-generated" in cards and "Case" in cards
 
 
 def test_analyst_has_no_approve_button_and_the_api_would_refuse_anyway(app, api):
@@ -255,7 +267,7 @@ def test_kyc_tab_screens_an_alias_customer_and_shows_an_alert(app):
     fill_document_if_required(app)
     click(app, "Screen customer")
     assert not app.exception
-    assert any(w.value.startswith("Alert:") for w in app.warning)
+    assert any('class="alert-banner"' in m.value and "manual review required" in m.value for m in app.markdown)
     shown = " ".join(c.value for c in app.caption) + " " + text(app) + " " + " ".join(m.value for m in app.markdown)
     assert "Ilse Marrow Kantor" in shown
     assert "98765" not in shown  # the raw mobile number is never rendered
@@ -273,8 +285,8 @@ def _screen(app, name):
 
 def test_kyc_alert_banner_names_the_triggering_attributes(app):
     _screen(app, "Ilse M. Kantor")
-    banner = next(w.value for w in app.warning if w.value.startswith("Alert:"))
-    assert banner.startswith("Alert: Name")
+    banner = alert_banner_text(app)
+    assert "Matched on: Name" in banner
     assert "at least one attribute" not in banner
     result = app.session_state["kyc_last"]["result"]
     named = [a["attribute"] for a in result["attributes"] if a["triggers_alert"]]
@@ -294,7 +306,7 @@ def test_kyc_match_shows_percent_type_matched_text_and_signal_chips(app):
 
 def test_kyc_no_alert_shows_success_and_ok_status(app):
     shown = _screen(app, "Zed Quillfeather")
-    assert not any(w.value.startswith("Alert:") for w in app.warning)
+    assert not has_alert(app)
     assert 'class="pill pill-danger"' not in shown
 
 
@@ -547,7 +559,7 @@ def test_kyc_alias_alert_flow_works_with_the_meta_driven_form(api):
     fill_document_if_required(app)
     click(app, "Screen customer")
     assert not app.exception
-    assert any(w.value.startswith("Alert:") for w in app.warning)
+    assert any('class="alert-banner"' in m.value and "manual review required" in m.value for m in app.markdown)
     assert "98765" not in " ".join(c.value for c in app.caption) + " " + text(app)
 
 
@@ -876,11 +888,11 @@ def test_kyc_selecting_a_row_loads_it_and_a_second_customer_does_not_lose_the_fi
     assert "kyc_last" not in app.session_state
     screen_customer(app, "Priya Sample")
     assert app.session_state["kyc_last"]["id"] != first_id
-    assert not any(w.value.startswith("Alert:") for w in app.warning)
+    assert not has_alert(app)
     widget(app.selectbox, "Open a screened customer").select(first_id)
     app.run()
     assert app.session_state["kyc_last"]["id"] == first_id
-    assert any(w.value.startswith("Alert:") for w in app.warning)
+    assert has_alert(app)
 
 
 def test_kyc_list_filters_narrow_the_table(api):
@@ -913,7 +925,7 @@ def test_screen_another_customer_clears_form_errors_notice_and_result(api):
     assert "kyc_last" in app.session_state
     click(app, "Screen another customer")
     assert widget(app.text_input, "Full name").value == ""
-    assert "kyc_last" not in app.session_state and not any(w.value.startswith("Alert:") for w in app.warning)
+    assert "kyc_last" not in app.session_state and not has_alert(app)
 
 
 def test_screen_button_does_not_submit_twice_for_the_same_customer(api):
