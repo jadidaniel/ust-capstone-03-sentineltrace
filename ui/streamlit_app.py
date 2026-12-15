@@ -547,6 +547,7 @@ def render_onboarding(client: ApiClient) -> None:
                 found["photo"] = photo_issue
             photo = (photo_file.name, photo_file.getvalue(), photo_file.type) if photo_file else None
             _submit_onboarding(client, fields, photo, found)
+            _remember_customer_photo(photo)
             st.rerun()
         if notice := st.session_state.get("kyc_notice"):
             st.error(notice)
@@ -574,6 +575,8 @@ def render_onboarding(client: ApiClient) -> None:
             if attr["note"]:
                 st.text(attr["note"])
 
+    render_face_comparison(client, record, result)
+
     with st.expander("Customer record (masked)"):
         st.json(record["customer"])
 
@@ -598,6 +601,47 @@ def render_onboarding(client: ApiClient) -> None:
                     st.rerun()
                 except ApiError as exc:
                     st.error(f"{exc.status}: {exc.detail}")
+
+
+def _remember_customer_photo(photo: tuple[str, bytes, str] | None) -> None:
+    """Keep the just-uploaded bytes in this session, tied to the new record id, for the face comparison.
+    Held in session state only (the API does not serve customer photos back); never logged."""
+    last = st.session_state.get("kyc_last")
+    if photo and last and last.get("photo_stored"):
+        st.session_state["kyc_photo"] = {"id": last["id"], "bytes": photo[1]}
+    else:
+        st.session_state.pop("kyc_photo", None)
+
+
+def render_face_comparison(client: ApiClient, record: dict, result: dict) -> None:
+    """Customer photo beside the watchlist reference photo for each image match, with score and threshold."""
+    attr = next((a for a in result["attributes"] if a["attribute"] == "image"), None)
+    matches = [m for m in (attr or {}).get("matches", []) if m.get("entity_id")]
+    if not matches:
+        return
+    held = st.session_state.get("kyc_photo") or {}
+    customer = held.get("bytes") if held.get("id") == record["id"] else None
+    st.markdown("**Face match: customer photo and watchlist reference**")
+    for m in matches:
+        score = m.get("score", m.get("confidence"))
+        threshold = m.get("threshold")
+        try:
+            reference = client.watchlist_photo(m["entity_id"])
+        except ApiError:
+            reference = None
+        left, right = st.columns(2)
+        if customer:
+            left.image(customer, caption="Customer upload", width=220)
+        else:
+            left.info("Customer photo is not available in this session.")
+        if reference:
+            right.image(reference, caption=f"Watchlist reference {m['entity_id']} ({m.get('list_name', 'unknown')})", width=220)
+        else:
+            right.info("No reference photo available for this entry.")
+        if score is not None and threshold is not None:
+            st.caption(f"Similarity {float(score):.2f} (threshold {float(threshold):.2f}). Triage signal only; a human decides.")
+        elif score is not None:
+            st.caption(f"Confidence {float(score):.2f} (vision-model estimate, no threshold). Triage signal only; a human decides.")
 
 
 def document_label(value: str) -> str:
