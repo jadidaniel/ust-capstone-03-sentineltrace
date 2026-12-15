@@ -11,6 +11,5 @@ logs
 tests
 docs
 .claude
-.mcp.json
 *.duckdb
 *.duckdb.wal

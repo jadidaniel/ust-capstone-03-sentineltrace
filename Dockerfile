@@ -17,6 +17,7 @@ COPY ui ./ui
 COPY .streamlit ./.streamlit
 COPY data ./data
 COPY policies ./policies
+COPY .mcp.json ./.mcp.json
 RUN mkdir -p /app/logs && chown -R sentinel:sentinel /app/logs
 
 USER 10001:10001
