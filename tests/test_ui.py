@@ -256,9 +256,46 @@ def test_kyc_tab_screens_an_alias_customer_and_shows_an_alert(app):
     click(app, "Screen customer")
     assert not app.exception
     assert any(w.value.startswith("Alert:") for w in app.warning)
-    shown = " ".join(c.value for c in app.caption) + " " + text(app)
+    shown = " ".join(c.value for c in app.caption) + " " + text(app) + " " + " ".join(m.value for m in app.markdown)
     assert "Ilse Marrow Kantor" in shown
     assert "98765" not in shown  # the raw mobile number is never rendered
+
+
+def _screen(app, name):
+    fields = {t.label: t for t in app.text_input}
+    fields["Full name"].set_value(name)
+    fields["Mobile number (stored masked)"].set_value("+91 98765 43210")
+    fill_document_if_required(app)
+    click(app, "Screen customer")
+    assert not app.exception
+    return " ".join(m.value for m in app.markdown)
+
+
+def test_kyc_alert_banner_names_the_triggering_attributes(app):
+    _screen(app, "Ilse M. Kantor")
+    banner = next(w.value for w in app.warning if w.value.startswith("Alert:"))
+    assert banner.startswith("Alert: Name")
+    assert "at least one attribute" not in banner
+    result = app.session_state["kyc_last"]["result"]
+    named = [a["attribute"] for a in result["attributes"] if a["triggers_alert"]]
+    assert "name" in named
+
+
+def test_kyc_match_shows_percent_type_matched_text_and_signal_chips(app):
+    shown = _screen(app, "Ilse M. Kantor")
+    match = next(m for a in app.session_state["kyc_last"]["result"]["attributes"] for m in a["matches"])
+    assert f"{round(match['score'] * 100)}%" in shown
+    assert 'class="pill pill-danger"' in shown  # alert status is marked on the card
+    assert "Matched text: " + match["matched_text"] in " ".join(c.value for c in app.caption)
+    if match.get("signals"):
+        assert 'class="pill pill-neutral"' in shown
+    assert "score 0." not in shown  # the raw decimal line is gone
+
+
+def test_kyc_no_alert_shows_success_and_ok_status(app):
+    shown = _screen(app, "Zed Quillfeather")
+    assert not any(w.value.startswith("Alert:") for w in app.warning)
+    assert 'class="pill pill-danger"' not in shown
 
 
 def test_kyc_tab_has_no_government_id_number_field(app):
