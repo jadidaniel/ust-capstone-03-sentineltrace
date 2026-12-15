@@ -144,8 +144,8 @@ class ApiClient:
     def onboarding_list(self) -> list[dict]:
         return self._call("GET", "/onboarding")
 
-    def onboarding_decide(self, kyc_id: str, decision: str) -> dict:
-        return self._call("POST", f"/onboarding/{kyc_id}/decision", json={"decision": decision})
+    def onboarding_decide(self, kyc_id: str, decision: str, reason: str = "") -> dict:
+        return self._call("POST", f"/onboarding/{kyc_id}/decision", json={"decision": decision, "reason": reason})
 
     def onboarding_erase(self, kyc_id: str) -> dict:
         return self._call("DELETE", f"/onboarding/{kyc_id}")
