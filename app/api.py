@@ -38,7 +38,8 @@ from app.guardrails.startup import run_startup_checks
 from app.audit import audit_span, case_trail, configure_from_env
 from app.demo_users import DemoUsers
 from app.guardrails.l3_rag import AccountAssignments
-from app.guardrails.middleware import GatewayState, RateLimiter
+from app.guardrails.review_text import check_review_text
+from app.guardrails.middleware import GatewayState, GuardrailViolation, RateLimiter
 from app.guardrails.prd_registry import PRD_CONTROLS
 from app.kyc_cnn import CnnFaceScreener, FaceEmbedder, TorchFaceEmbedder, combine_image_results
 from app.kyc_image import screen_face
@@ -85,8 +86,13 @@ class EditRequest(BaseModel):
     narrative: str = Field(min_length=1, max_length=8000)
 
 
+DECISION_REASON_MIN = 10
+DECISION_REASON_MAX = 500
+
+
 class DecisionRequest(BaseModel):
     decision: str = Field(pattern=r"^(clear|escalate)$")
+    reason: str | None = None  # required; checked in the route so errors use the {"field", "reason"} format
 
 
 class MockTokenRequest(BaseModel):
@@ -561,11 +567,26 @@ def create_app(
     def decide_onboarding(kyc_id: str, body: DecisionRequest, officer: Officer) -> dict[str, Any]:
         """Officer decision on an alert. ``clear`` or ``escalate``; neither accepts or rejects the customer."""
         rec = visible_onboarding(kyc_id, officer)
-        with audit_span("kyc.decision", case_id=kyc_id, actor=officer.user_id, decision=body.decision):
+        reason = (body.reason or "").strip()
+        if not reason:
+            raise HTTPException(422, [{"field": "reason", "reason": "a reason is required"}])
+        if not DECISION_REASON_MIN <= len(reason) <= DECISION_REASON_MAX:
+            raise HTTPException(
+                422,
+                [{"field": "reason", "reason": f"must be {DECISION_REASON_MIN} to {DECISION_REASON_MAX} characters"}],
+            )
+        try:
+            check_review_text(reason)  # injection, HTML, control characters, DLP, links: blocks, never masks
+        except GuardrailViolation as exc:
+            raise HTTPException(400, f"guardrail {exc.control_id}: {exc.reason}") from None
+        # The span carries the decision, the officer and the reason length only, never the free text.
+        with audit_span(
+            "kyc.decision", case_id=kyc_id, actor=officer.user_id, decision=body.decision, reason_length=len(reason)
+        ):
             with onboarding_lock:
                 if rec["decision"] is not None:
                     raise HTTPException(409, "decision already recorded")
-                rec["decision"] = {"decision": body.decision, "by": officer.user_id}
+                rec["decision"] = {"decision": body.decision, "by": officer.user_id, "reason": reason}
         return onboard_view(rec)
 
     @app.delete("/onboarding/{kyc_id}")

@@ -575,16 +575,7 @@ def render_onboarding(client: ApiClient) -> None:
         st.json(record["customer"])
 
     kyc_id = record["id"]
-    if record["decision"]:
-        st.info(f"Decision: {record['decision']['decision']} by {record['decision']['by']}")
-    elif officer and result["alert"]:
-        col_a, col_b = st.columns(2)
-        if col_a.button("Clear (officer)", key=f"kyc-clear-{kyc_id}"):
-            st.session_state.kyc_last = _decide(client, kyc_id, "clear")
-            st.rerun()
-        if col_b.button("Escalate (officer)", key=f"kyc-escalate-{kyc_id}"):
-            st.session_state.kyc_last = _decide(client, kyc_id, "escalate")
-            st.rerun()
+    _render_kyc_decision(client, record, officer)
     if officer:
         with st.expander("Erase onboarding record"):
             sure = st.checkbox("I understand this cannot be undone", key=f"kyc-erase-ok-{kyc_id}")
@@ -890,12 +881,57 @@ KYC_FORM_FIELDS = frozenset(
 )
 
 
-def _decide(client: ApiClient, kyc_id: str, decision: str) -> dict:
+KYC_REASON_MIN = 10
+KYC_REASON_MAX = 500
+
+
+def _decide(client: ApiClient, kyc_id: str, decision: str, reason: str = "") -> dict:
     try:
-        return client.onboarding_decide(kyc_id, decision)
+        return client.onboarding_decide(kyc_id, decision, reason)
     except ApiError as exc:
-        st.error(f"{exc.status}: {exc.detail}")
+        st.error(exc.fields["reason"] if "reason" in exc.fields else f"{exc.status}: {exc.detail}")
         return st.session_state.kyc_last
+
+
+def _render_kyc_decision(client: ApiClient, record: dict, officer: bool) -> None:
+    """Decision area of an onboarding alert: the recorded decision and reason, or the officer's form
+    (reason text, confirmation, then Clear or Escalate), or a waiting note for analysts. Nothing is
+    ever decided automatically."""
+    decision = record.get("decision")
+    if decision:
+        st.info(f"Decision: {decision['decision']} by {decision['by']}")
+        if decision.get("reason"):
+            st.markdown("**Officer reason**")
+            st.text(decision["reason"])
+        return
+    if not record["result"]["alert"]:
+        return
+    if not officer:
+        st.info("Awaiting officer decision")
+        return
+    kyc_id = record["id"]
+    reason = st.text_area(
+        f"Reason for the decision ({KYC_REASON_MIN} to {KYC_REASON_MAX} characters, no personal data)",
+        key=f"kyc-reason-{kyc_id}",
+        max_chars=KYC_REASON_MAX,
+    )
+    length = len(reason.strip())
+    ready = KYC_REASON_MIN <= length <= KYC_REASON_MAX
+    if length and not ready:
+        st.caption(f"The reason needs at least {KYC_REASON_MIN} characters ({length} so far).")
+    confirmed = st.checkbox(
+        "I confirm this is my decision and the reason is accurate", key=f"kyc-confirm-{kyc_id}"
+    )
+    enabled = ready and confirmed
+    col_a, col_b = st.columns(2)
+    if col_a.button("Clear (officer)", key=f"kyc-clear-{kyc_id}", disabled=not enabled):
+        st.session_state.kyc_last = _decide(client, kyc_id, "clear", reason.strip())
+        if st.session_state.kyc_last.get("decision"):
+            st.rerun()  # on an error the message stays on screen instead
+    if col_b.button("Escalate (officer)", key=f"kyc-escalate-{kyc_id}", disabled=not enabled):
+        st.session_state.kyc_last = _decide(client, kyc_id, "escalate", reason.strip())
+        if st.session_state.kyc_last.get("decision"):
+            st.rerun()  # on an error the message stays on screen instead
 
 
 main()  # Streamlit executes this file as a script on every interaction
