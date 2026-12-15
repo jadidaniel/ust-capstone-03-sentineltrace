@@ -556,7 +556,8 @@ def render_onboarding(client: ApiClient) -> None:
         return
     result = record["result"]
     if result["alert"]:
-        st.warning("Alert: at least one attribute matched. A human reviewer must decide.")
+        triggers = alert_attribute_names(result["attributes"])
+        st.warning(f"Alert: {triggers or 'see attributes below'}. A human reviewer must decide.")
     else:
         st.success("No alert from name, address or photo screening. Review is still required before sign-off.")
     for note in result["notes"]:
@@ -565,14 +566,7 @@ def render_onboarding(client: ApiClient) -> None:
     cols = st.columns(len(result["attributes"]))
     for col, attr in zip(cols, result["attributes"]):
         with col.container(border=True):
-            st.markdown(f"**{ATTRIBUTE_LABELS.get(attr['attribute'], attr['attribute'])}**")
-            st.markdown(theme.nice(attr["status"]))
-            st.caption("Raises an alert" if attr["triggers_alert"] else "No alert from this attribute")
-            for m in attr["matches"]:
-                st.text(f"{m.get('list_name', m.get('entity_id', 'unknown'))} ({m.get('entity_id', '')})")
-                st.text(f"matched on: {m.get('matched_text', '')} · score {m.get('score', m.get('confidence', ''))} · {m.get('match_type', '')}")
-            if attr["note"]:
-                st.text(attr["note"])
+            show_attribute_card(attr)
 
     with st.expander("Customer record (masked)"):
         st.json(record["customer"])
@@ -598,6 +592,69 @@ def render_onboarding(client: ApiClient) -> None:
                     st.rerun()
                 except ApiError as exc:
                     st.error(f"{exc.status}: {exc.detail}")
+
+
+SIGNAL_LABELS = {
+    "token_order": "Word order differs",
+    "token": "Words match",
+    "initial": "Initials",
+    "initials": "Initials",
+    "spelling": "Spelling variant",
+    "phonetic": "Sounds alike",
+    "normalised": "Titles and suffixes ignored",
+    "components": "Address parts",
+    "house_number": "House number",
+    "postcode": "Postcode",
+}
+
+
+def attribute_label(attribute: str) -> str:
+    return ATTRIBUTE_LABELS.get(attribute, theme.nice(str(attribute)))
+
+
+def alert_attribute_names(attributes: list[dict]) -> str:
+    """'Name, Photo (image)': the attributes whose ``triggers_alert`` is set, in display order."""
+    return ", ".join(attribute_label(a["attribute"]) for a in attributes if a.get("triggers_alert"))
+
+
+def match_percent(match: dict) -> str:
+    """Score as a percentage from ``score`` or ``confidence`` (0-1; values above 1 are taken as percent)."""
+    raw = match.get("score", match.get("confidence"))
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return "n/a"
+    return f"{raw * 100 if raw <= 1 else raw:.0f}%"
+
+
+def signal_label(signal: str) -> str:
+    return SIGNAL_LABELS.get(signal, theme.nice(str(signal)))
+
+
+def show_match(m: dict) -> None:
+    """One match: list name and id, score, match type, matched text and the signals that fired as chips."""
+    name = m.get("list_name", m.get("entity_id", "unknown"))
+    ident = f" ({m['entity_id']})" if m.get("entity_id") and m.get("list_name") else ""
+    st.markdown(f"**{name}**{ident}")
+    chips = [theme.pill(match_percent(m), "danger")]
+    if m.get("match_type"):
+        chips.append(theme.pill(theme.nice(str(m["match_type"])), "info"))
+    chips += [theme.pill(signal_label(s), "neutral") for s in (m.get("signals") or [])]
+    theme.show_pills(*chips)
+    if m.get("matched_text"):
+        st.caption(f"Matched text: {m['matched_text']}")
+
+
+def show_attribute_card(attr: dict) -> None:
+    """Card body for one screened attribute, marked by status so an alert stands out."""
+    alert = bool(attr.get("triggers_alert"))
+    st.markdown(f"**{attribute_label(attr['attribute'])}**")
+    status = str(attr.get("status", ""))
+    tone = "danger" if alert else ("ok" if status == "no_match" else "neutral")
+    theme.show_pills(theme.pill(("Alert: " if alert else "") + theme.nice(status), tone))
+    st.caption("Raises an alert" if alert else "No alert from this attribute")
+    for m in attr.get("matches") or []:
+        show_match(m)
+    if attr.get("note"):
+        st.caption(attr["note"])
 
 
 def document_label(value: str) -> str:
