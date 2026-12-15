@@ -901,9 +901,7 @@ def test_onboarding_list_is_masked_filterable_and_counts_pending(api):
     no_alerts = api.get("/onboarding?alert=false", headers=auth(ANALYST, "analyst")).json()
     assert [r["id"] for r in no_alerts["items"]] == [clean["id"]]
 
-    decided = api.post(
-        f"/onboarding/{alerting['id']}/decision", json={"decision": "escalate"}, headers=auth(OFFICER, "officer")
-    )
+    decided = decide(api, alerting["id"], "escalate")
     assert decided.status_code == 200
     after = api.get("/onboarding", headers=auth(OFFICER, "officer")).json()
     assert after["pending_review"] == 0
