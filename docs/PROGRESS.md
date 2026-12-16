@@ -119,3 +119,8 @@ Built from the peer plan (`docs/PLAN.md`) as three parallel workstreams, reviewe
 - Pin lint: `python -m app.guardrails.mcp_pins lint`
 - Rebuild masked ledger mirror: `.venv\Scripts\python.exe scripts/build_ledger_db.py`
 - Pipeline diagram: `InvestigationPipeline().mermaid()`
+
+## Guardrail resources, Phase 1 (branch feat-guardrail-resources)
+- Done: sqlglot SQL guard on `read_query` (P13, `app/guardrails/sql_guard.py`, hook-wired); Llama Prompt Guard 2 classifier for P05 (`app/guardrails/prompt_guard.py`), a no-op until weights are fetched by hand (`scripts/fetch_guardrail_models.py`, needs `HF_TOKEN` and Meta's licence). `GET /guardrails` reports `prompt_guard` active or fallback. Suite: 1009 passed, 2 xfailed.
+- Deferred: Presidio second PII detector (its subagent was blocked by the org content filter). Phase 2 cedarpy and Phase 3 red-team tools stay follow-ups; see `docs/GUARDRAIL_RESOURCES_PLAN.md`.
+- Open: threshold 0.8 and the `LABEL_1` mapping are untested against real weights; `requirements-guardrails.txt` versions are unpinned.

@@ -35,7 +35,7 @@ def test_each_identifier_type_blocks_and_is_masked_in_the_reason(raw):
 
 
 def test_nested_inputs_are_scanned():
-    code, message = pre_tool_use(event({"args": [{"filters": {"memo": CARD}}]}))
+    code, message = pre_tool_use(event({"args": [{"filters": {"memo": CARD}}]}, tool="mcp__other__search"))
     assert code == 2 and "1 unmasked" in message
 
 
@@ -114,7 +114,7 @@ def run_script(name: str, stdin: str, env_extra: dict | None = None) -> subproce
 
 def test_mask_script_exit_codes():
     assert run_script("mask_pci_pii.py", event({"query": "SELECT 1"})).returncode == 0
-    blocked = run_script("mask_pci_pii.py", event({"query": CARD}))
+    blocked = run_script("mask_pci_pii.py", event({"query": f"SELECT * FROM txns WHERE memo = '{CARD}'"}))
     assert blocked.returncode == 2 and "4111" not in blocked.stderr and "[REDACTED:CARD]" in blocked.stderr
     assert run_script("mask_pci_pii.py", "garbage").returncode == 2
 
@@ -126,3 +126,21 @@ def test_audit_script_writes_span_and_flags_leaks(tmp_path):
     leak = run_script("audit_tool_call.py", event({}, tool_response=CARD), env)
     assert leak.returncode == 2 and "4111" not in leak.stderr
     assert [s["attributes"]["case.id"] for s in read_spans(tmp_path / "spans.jsonl")] == ["case-s", "case-s"]
+
+
+# ------------------------------------------------------------------ sql guard (P13)
+@pytest.mark.parametrize(
+    "query",
+    ["DROP TABLE txns", "SELECT 1 FROM txns; DELETE FROM txns", "SELECT * FROM users", "PRAGMA table_info(txns)"],
+)
+def test_pre_hook_blocks_bad_read_query(query):
+    code, message = pre_tool_use(event({"query": query}))
+    assert code == 2 and "sql_guard" in message
+
+
+def test_pre_hook_guard_only_applies_to_read_query():
+    assert pre_tool_use(event({"query": "DROP TABLE txns"}, tool="mcp__other__thing")) == (0, "")
+
+
+def test_pre_hook_read_query_without_query_fails_closed():
+    assert pre_tool_use(event({}))[0] == 2

@@ -1,0 +1,6 @@
+# Optional model-based guardrails (Phase 1). Without these the existing regex rules run unchanged.
+# Prompt Guard 2 (P05): also needs the gated weights, fetched by hand with scripts/fetch_guardrail_models.py
+# (HF_TOKEN in the environment and Meta's licence accepted). Versions not yet verified here: pin after install.
+torch
+transformers
+huggingface_hub

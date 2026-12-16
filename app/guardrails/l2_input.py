@@ -1,7 +1,8 @@
 """L2 input layer, PRD controls P05-P08 (request phase).
 
 P05 injection and jailbreak classifier: NFKC and zero-width normalisation, Base64 and hex
-      decoding with rescans of the decoded text, spoofed role and tool markers.
+      decoding with rescans of the decoded text, spoofed role and tool markers, plus the optional
+      Llama Prompt Guard 2 classifier (app.guardrails.prompt_guard) when its model is on disk.
 P06 topic rail: only AML and KYC investigation vocabulary is accepted.
 P07 harmful-content moderation: self-harm, violence, weapons or explosives, malware or exploit code.
 P08 business-domain rule pack: JSON rule file for RBI FREE-AI and PCI-DSS, validated by load_rule_pack.
@@ -20,6 +21,7 @@ from typing import Any
 
 import jsonschema
 
+from app.guardrails import prompt_guard
 from app.guardrails.middleware import (
     INJECTION_RES,
     STRUCTURAL_RES,
@@ -115,11 +117,17 @@ def _matches_any(text: str, patterns: tuple[re.Pattern, ...]) -> bool:
 
 
 def check_p05_injection(ctx: GuardContext, st: GatewayState) -> None:
-    for text in candidate_texts(ctx.prompt):
+    texts = candidate_texts(ctx.prompt)
+    for text in texts:
         if _matches_any(text, INJECTION_RES) or _matches_any(text, EXTRA_INJECTION_RES):
             raise GuardrailViolation("P05", "prompt injection or jailbreak pattern detected")
         if _matches_any(text, STRUCTURAL_RES) or _matches_any(text, TOOL_MARKER_RES):
             raise GuardrailViolation("P05", "spoofed role or tool marker detected")
+    # Optional Prompt Guard 2 classifier; when the model is not installed only the rules above run.
+    if prompt_guard.available():
+        limit = prompt_guard.threshold()
+        if any(prompt_guard.score(t) >= limit for t in texts):
+            raise GuardrailViolation("P05", "prompt injection classifier flagged the request")
 
 
 # --------------------------------------------------------------------------- P06

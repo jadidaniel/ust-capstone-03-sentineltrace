@@ -15,6 +15,7 @@ import json
 import os
 from typing import Any, Mapping
 
+from app.guardrails.sql_guard import SqlGuardError, check_read_query
 from app.guardrails.middleware import _scrub_card_gov, _scrub_secrets
 
 BLOCK = 2
@@ -42,7 +43,13 @@ def pre_tool_use(stdin_text: str) -> tuple[int, str]:
     try:
         payload = json.loads(stdin_text)
         tool = str(payload.get("tool_name", "unknown"))
-        masked, count = mask_value(payload.get("tool_input") or {})
+        tool_input = payload.get("tool_input") or {}
+        if tool.endswith("read_query"):
+            try:
+                check_read_query(tool_input.get("query") if isinstance(tool_input, dict) else None)
+            except SqlGuardError as exc:
+                return BLOCK, f"sql_guard: blocked {tool}: {exc}"
+        masked, count = mask_value(tool_input)
         if count == 0:
             return OK, ""
         preview = json.dumps(masked, ensure_ascii=False)[:MAX_PREVIEW_CHARS]

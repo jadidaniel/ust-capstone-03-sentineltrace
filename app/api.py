@@ -42,6 +42,7 @@ from app.guardrails.l3_rag import AccountAssignments
 from app.guardrails.review_text import check_review_text
 from app.guardrails.middleware import GatewayState, GuardrailViolation, RateLimiter
 from app.guardrails.prd_registry import PRD_CONTROLS
+from app.guardrails import prompt_guard
 from app.kyc_cnn import CnnFaceScreener, FaceEmbedder, TorchFaceEmbedder, combine_image_results
 from app.kyc_image import screen_face
 from app.countries import countries_by_name
@@ -711,6 +712,7 @@ def create_app(
             "rate_limit_per_min": rate_limit_per_min,
             "image_screening_enabled": image_enabled,
             "image_engine": image_engine,
+            "prompt_guard": "active" if prompt_guard.available() else "fallback (regex rules only)",
         }
 
     return app
