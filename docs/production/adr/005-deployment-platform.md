@@ -35,6 +35,8 @@ The platform-neutral mapping is in `ARCHITECTURE.md` section 8.
 3. Decision recorded in this file with the date and the chosen option.
 4. Terraform modules (or the chosen equivalent) are written after the decision; Helm stays the same.
 
+Evaluation material for step 2: [005-platform-evaluation.md](005-platform-evaluation.md).
+
 ## Consequences until decided
 - The team builds and tests on a local Kubernetes cluster and on Compose for development only.
 - No real data goes to any environment until the decision and the pre-production readiness list (`DEPLOYMENT.md` section 13) are complete.
