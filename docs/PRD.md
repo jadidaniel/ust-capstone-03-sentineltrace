@@ -1,5 +1,7 @@
 # Project 03: FinServ Fraud, AML & KYC Investigator (SentinelTrace): PRD
 
+> Production scope has moved to [`docs/production/PRD_v2.md`](production/PRD_v2.md). This v1.1 document stays as the capstone record.
+
 Version 1.1 · 2026-12-13 · Author: project team · Supersedes v1.0 (same date)
 
 This PRD turns the UST Global AI Architect Capstone brief for Project 03 into build requirements. The product is an AML/KYC investigation copilot. It drafts SAR narratives and onboarding screening alerts, and a Compliance Officer signs off on each one.

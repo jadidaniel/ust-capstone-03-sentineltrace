@@ -3,6 +3,13 @@
 Read this first in a new session, then `docs/PRD.md` (requirements) and `CLAUDE.md` (rules).
 Last updated: 2026-12-14 (release-gate pass: masking capture suite and eval gate done, uncommitted; offline suite 858 passed, 2 xfailed). Update the "Status", "Next steps" and "State of the repo" sections whenever you finish a step.
 
+## Production revamp planning (2026-12-16, docs only)
+- The production plan is in `docs/production/` (start with its `README.md`): `PRD_v2.md` (MVP-0 to MVP-3, FR-ING/DET/SCR/CASE/SAR/KYC/AI/SEC/AUD/RPT/ADM, NFRs, traceability to FR-01 to FR-14 and P01 to P24), `ARCHITECTURE.md` (C4 diagrams, modules, sequences, security, platform-neutral service map), `TECH_SPEC.md`, `TEST_STRATEGY.md`, `DEPLOYMENT.md`, `ROADMAP.md`, and six ADRs in `docs/production/adr/`.
+- **Open decision:** the deployment platform (ADR-005) is not chosen; decide before MVP-1 staging. Other open items are in `PRD_v2.md` section 12.
+- Chosen direction: React + TypeScript front end with the FastAPI backend as BFF (ADR-002); modular monolith (ADR-001); PostgreSQL system of record with DuckDB for analytics (ADR-003); Celery on Redis with an outbox, proposed (ADR-004); no government ID numbers, vendor attestation instead (ADR-006).
+- No code changed in this step. `docs/PRD.md` v1.1 remains the capstone record.
+- Next: confirm ADR-004 at the start of MVP-0; name the owner for ADR-005 and the sponsor's evaluation weights; then start MVP-0 sprint 1 (`ROADMAP.md`).
+
 ## State of the repo
 - Integration work lives on feature branches; the shared remote is the team repo `jadidaniel/ust-capstone-03-sentineltrace`. Check `git branch -a` for the current state.
 - History: baseline, Step 2 masking, Step 3 pipeline/schema/audit, Step 4 harness, guardrails P01-P19, then the peer's FastAPI service and KYC screening, and the review UI, red-team/eval tests, CI and pinned dependencies (`feature-ui-latest`). Use `git log` for exact commits.
