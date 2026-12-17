@@ -10,6 +10,7 @@ import { CaseWorkspacePage } from '../pages/CaseWorkspacePage';
 import { FindingsPage } from '../pages/FindingsPage';
 import { KycCasePage } from '../pages/KycCasePage';
 import { KycListPage } from '../pages/KycListPage';
+import { SarEditorPage } from '../pages/SarEditorPage';
 import { ScreeningPage } from '../pages/ScreeningPage';
 import { SCREENS } from '../routes/screens';
 
@@ -75,7 +76,7 @@ const caseRoute = createRoute({
 const sarDraftRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: '/cases/$caseId/sar/$draftId',
-  component: () => <PlaceholderPage screen={SCREENS.sarDraft} />,
+  component: SarEditorPage,
 });
 const screeningRoute = createRoute({
   getParentRoute: () => shellRoute,

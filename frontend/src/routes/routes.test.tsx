@@ -6,7 +6,6 @@ import { stubSession } from '../test/mockApi';
 describe('screen placeholders (TECH_SPEC 8.1)', () => {
   // Screens that are still placeholders. The others are covered in pages/screens.test.tsx.
   it.each([
-    ['/cases/CASE-1/sar/DRAFT-1', 'SAR editor', ['Analyst']],
     ['/audit', 'Audit', ['Auditor']],
     ['/admin', 'Admin', ['Admin']],
     ['/platform', 'Platform', ['Platform Operator']],

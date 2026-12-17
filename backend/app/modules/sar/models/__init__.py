@@ -13,11 +13,13 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
     Uuid,
+    false,
     func,
     true,
 )
@@ -26,6 +28,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base, in_check
 
 APPROVAL_DECISIONS: tuple[str, ...] = ("approved", "rejected")
+JOB_STATUSES: tuple[str, ...] = ("queued", "running", "succeeded", "failed")
 
 
 class SarDraft(Base):
@@ -165,4 +168,91 @@ class FilingRecord(Base):
             ["app_user.tenant_id", "app_user.id"],
             name="fk_filing_record_recorded_by",
         ),
+    )
+
+
+class SarDraftMeta(Base):
+    """AI provenance, retention and legal hold for one draft (FR-AI-03, FR-SAR-09).
+
+    One row per draft, written with the draft. ``prompt_version`` and ``model_id`` are
+    required, so no draft exists without them. The row holds no narrative text.
+    """
+
+    __tablename__ = "sar_draft_meta"
+
+    draft_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenant.id"), nullable=False)
+    prompt_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    prompt_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    model_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    provider_label: Mapped[str] = mapped_column(String(32), nullable=False)
+    legal_hold: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+    retain_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    erased_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint("length(prompt_version) >= 1", name="ck_sar_draft_meta_prompt_version"),
+        CheckConstraint("length(model_id) >= 1", name="ck_sar_draft_meta_model_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "draft_id"],
+            ["sar_draft.tenant_id", "sar_draft.id"],
+            name="fk_sar_draft_meta_draft",
+        ),
+    )
+
+
+class SarJob(Base):
+    """State of one asynchronous drafting job (FR-SAR-03). PostgreSQL is authoritative.
+
+    ``failure_code`` is a short rule code; ``failure_detail`` is JSON with codes, counts and
+    section names only. Neither holds a prompt, a model reply or an identifier.
+    """
+
+    __tablename__ = "sar_job"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenant.id"), nullable=False)
+    case_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    requested_by_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued")
+    progress: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    draft_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    failure_code: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    failure_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "idempotency_key", name="uq_sar_job_tenant_idempotency"),
+        CheckConstraint(in_check("status", JOB_STATUSES), name="ck_sar_job_status"),
+        CheckConstraint("progress >= 0 AND progress <= 100", name="ck_sar_job_progress"),
+        ForeignKeyConstraint(
+            ["tenant_id", "case_id"], ["case.tenant_id", "case.id"], name="fk_sar_job_case"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "requested_by_id"],
+            ["app_user.tenant_id", "app_user.id"],
+            name="fk_sar_job_requested_by",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "draft_id"],
+            ["sar_draft.tenant_id", "sar_draft.id"],
+            name="fk_sar_job_draft",
+        ),
+        Index("ix_sar_job_tenant_id_case_id", "tenant_id", "case_id"),
     )

@@ -336,6 +336,10 @@ export function CaseWorkspacePage() {
 
       <Typography variant="body2" sx={{ mt: 3 }}>
         <Link to="/cases">Back to SAR drafts</Link>
+        {' · '}
+        <Link to="/cases/$caseId/sar/$draftId" params={{ caseId, draftId: 'new' }}>
+          Draft a SAR in the new editor
+        </Link>
       </Typography>
     </Box>
   );
