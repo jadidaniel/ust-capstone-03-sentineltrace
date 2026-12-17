@@ -92,6 +92,10 @@ class Settings(BaseSettings):
 
     audit_hash_key_file: Path | None = None
 
+    # Composition root (app/composition.py): the screening list file for KYC. Unset means the
+    # KYC routes answer 503 (fail closed).
+    watchlist_file: Path | None = None
+
     # Observability (TECH_SPEC section 9). No secret: the OTLP endpoint must not carry credentials.
     otel_exporter_otlp_endpoint: str | None = None
     otel_service_name: str = Field(default="sentineltrace-api", min_length=1, max_length=64)

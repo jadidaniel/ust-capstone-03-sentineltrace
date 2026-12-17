@@ -17,6 +17,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from app.composition import Composed, compose, shutdown
 from app.core.errors import register_problem_handlers
 from app.core.http_metrics import HttpMetricsMiddleware
 from app.core.json_logging import configure_json_logging
@@ -52,6 +53,9 @@ def create_app(settings: Settings | None = None, *, telemetry: Telemetry | None 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         yield
+        composed: Composed | None = getattr(_app.state, "composed", None)
+        if composed is not None:
+            shutdown(composed)
         active.shutdown()
 
     # Docs UI is off: its scripts would be blocked by the strict CSP.
@@ -86,5 +90,9 @@ def create_app(settings: Settings | None = None, *, telemetry: Telemetry | None 
 
     app.include_router(kyc_router, prefix=f"{API_PREFIX}/kyc")
     include_sar(app, API_PREFIX)
+
+    # With no database configured the module routes stay unwired and answer 503.
+    if resolved.database_url is not None:
+        compose(app, resolved)
 
     return app
