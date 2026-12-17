@@ -108,7 +108,7 @@ def test_event_type_must_be_a_plain_code(bad_type: str) -> None:
 
 
 def test_first_event_links_to_genesis(session: Session, seed: Seed) -> None:
-    event = append_event(session, tenant_id=seed.tenant_id, event_type="case.opened")
+    event = append_event(session, tenant_id=seed.tenant_id, event_type="case.created")
 
     assert event.sequence_no == 1
     assert event.prev_hash == GENESIS_HASH
@@ -119,7 +119,7 @@ def test_chain_links_each_event_to_the_previous_hash(session: Session, seed: See
         append_event(
             session,
             tenant_id=seed.tenant_id,
-            event_type="case.transition",
+            event_type="case.transitioned",
             actor_id=seed.author_id,
             case_id=seed.case_id,
             payload_ref=f"sar_version:{uuid.uuid4()}",
@@ -136,8 +136,8 @@ def test_chain_links_each_event_to_the_previous_hash(session: Session, seed: See
 
 
 def test_each_tenant_has_its_own_chain(session: Session, seed: Seed) -> None:
-    append_event(session, tenant_id=seed.tenant_id, event_type="admin.change")
-    other = append_event(session, tenant_id=seed.other_tenant_id, event_type="admin.change")
+    append_event(session, tenant_id=seed.tenant_id, event_type="admin.changed")
+    other = append_event(session, tenant_id=seed.other_tenant_id, event_type="admin.changed")
 
     assert other.sequence_no == 1
     assert other.prev_hash == GENESIS_HASH
@@ -148,7 +148,7 @@ def test_altered_row_is_detected(session: Session, seed: Seed) -> None:
         append_event(
             session,
             tenant_id=seed.tenant_id,
-            event_type="case.transition",
+            event_type="case.transitioned",
             payload_ref=f"sar_version:{uuid.UUID(int=index + 1)}",
             occurred_at=KNOWN_TIME + timedelta(minutes=index),
         )
@@ -180,7 +180,7 @@ def test_deleted_row_is_detected_as_a_gap(session: Session, seed: Seed) -> None:
         append_event(
             session,
             tenant_id=seed.tenant_id,
-            event_type="case.transition",
+            event_type="case.transitioned",
             occurred_at=KNOWN_TIME + timedelta(minutes=index),
         )
     session.commit()
@@ -228,7 +228,7 @@ def test_verify_refuses_records_from_two_tenants() -> None:
 
 
 def test_stored_rows_are_plain_audit_events(session: Session, seed: Seed) -> None:
-    event = append_event(session, tenant_id=seed.tenant_id, event_type="sign_in.success")
+    event = append_event(session, tenant_id=seed.tenant_id, event_type="sign_in")
     session.commit()
 
     stored = session.get(AuditEvent, event.id)

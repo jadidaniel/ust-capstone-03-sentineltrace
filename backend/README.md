@@ -72,6 +72,20 @@ Tests:
 
 Verified only on PostgreSQL, not on SQLite: the `audit_event` and `sar_version` triggers (`RAISE EXCEPTION`, `TRUNCATE` trigger), the optional `app_role` revoke, and the PostgreSQL column types.
 
+## Audit
+
+Audit events (FR-AUD-01, FR-AUD-02, FR-AUD-04) live in `app/modules/audit/`.
+
+- **Event types** are a closed list, `AuditEventType` in `app/modules/audit/schemas/`: `sar.draft_created`, `sar.version_created`, `sar.approved`, `sar.rejected`, `sar.filed`, `case.created`, `case.transitioned`, `case.erased`, `access.denied`, `sign_in`, `admin.changed`. The writer refuses any other value, and the refusal does not echo it.
+- **Payload refs** carry IDs only, as `<kind>:<uuid>` (for example `sar_version:<uuid>`). Free text, card-shaped values and identifiers such as `txn:TXN-0001` are refused. Schema v1 stores one ref per event, so more than one is refused.
+- **Writing** goes through `AuditWriter(session).record(...)`. The row is written in the caller's transaction and the hash links to the previous event of the same tenant. The SAR and case services receive an `AuditRecorder` as a required argument; they import only `app/modules/audit/schemas/`, never the audit service or repository.
+- **Fail closed:** if the audit write raises, the exception propagates and the caller must not commit. The SAR or case change then rolls back with it.
+- **Verification:** `AuditWriter(session).verify_chain(tenant_id)` returns `ok`, or the first broken `sequence_no` and the rule it broke.
+
+Verified on SQLite in `tests/audit/`: the event types and actors, the one-event-per-action wiring, the rollback on a failed write, the refusals, and the chain check after a row is altered (with the trigger dropped, as a database user would have to).
+
+Verified only on PostgreSQL: that the `audit_event` append-only triggers refuse `UPDATE`, `DELETE` and `TRUNCATE` (`tests/persistence/test_postgres_append_only.py`, marker `postgres`).
+
 ## Layout
 
 ```
@@ -85,4 +99,4 @@ tests/                 pytest suite
 pyproject.toml         project, ruff, pytest and import-linter configuration
 ```
 
-The module packages hold the schema v1 models and repositories (see Database); the other modules are still empty. A module's `repository/` and `models/` packages must not be imported by another module, and inside a module `api/` must not import `repository/` or `models/`, and `service/` must not import `api/`.
+The module packages hold the schema v1 models and repositories (see Database), and the audit, sar and cases services (see Audit); the other modules are still empty. A module's `repository/` and `models/` packages must not be imported by another module, and inside a module `api/` must not import `repository/` or `models/`, and `service/` must not import `api/`.

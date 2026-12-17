@@ -34,6 +34,10 @@ class SarRepository:
         )
         return self._session.scalar(statement) or 0
 
+    def get_draft(self, tenant_id: uuid.UUID, draft_id: uuid.UUID) -> SarDraft | None:
+        statement = select(SarDraft).where(SarDraft.tenant_id == tenant_id, SarDraft.id == draft_id)
+        return self._session.scalars(statement).first()
+
     def get_version(self, tenant_id: uuid.UUID, version_id: uuid.UUID) -> SarVersion | None:
         statement = select(SarVersion).where(
             SarVersion.tenant_id == tenant_id, SarVersion.id == version_id
