@@ -1,0 +1,228 @@
+name: gates
+
+# CI gates from docs/production/TEST_STRATEGY.md section 10 and DEPLOYMENT.md section 3.
+#   G1 (pull request): lint and format, import-linter, pytest, gitleaks, Semgrep, pip-audit.
+#   G2 (push to main): every G1 job, then container build, Syft SBOM, Trivy image scan.
+#   The cosign signing step is a placeholder and is not wired (no keys exist in this repository).
+#
+# Skip rule: jobs that need backend/ or backend/Dockerfile report a notice in the detect job and
+# pass when those files are absent. They start running as soon as the backend lands.
+#
+# Pins: actions use major version tags. Full commit SHA pinning is a follow-up (see docs/production/CI.md).
+# Tool versions (ruff, import-linter, pytest, semgrep, pip-audit, gitleaks, syft, trivy) use version ranges
+# or image tags and are pinned further in the SHA-pinning follow-up.
+#
+# Security: no secrets are referenced. The workflow uses only the default read-only token and does not
+# use the privileged fork-PR trigger, so fork pull requests cannot reach any credential.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    name: Detect backend artefacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.detect.outputs.backend }}
+      requirements: ${{ steps.detect.outputs.requirements }}
+      dockerfile: ${{ steps.detect.outputs.dockerfile }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check which backend files exist
+        id: detect
+        run: |
+          backend=false; requirements=false; dockerfile=false
+          if [ -f backend/pyproject.toml ]; then backend=true; fi
+          if compgen -G "backend/requirements*.txt" > /dev/null; then requirements=true; fi
+          if [ -f backend/Dockerfile ]; then dockerfile=true; fi
+          {
+            echo "backend=$backend"
+            echo "requirements=$requirements"
+            echo "dockerfile=$dockerfile"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$backend" = false ]; then
+            echo "::notice title=backend skipped::backend/pyproject.toml not found. Backend lint, import-linter and pytest will be skipped until it exists."
+          fi
+          if [ "$requirements" = false ]; then
+            echo "::notice title=pip-audit skipped::no backend/requirements*.txt found. Dependency audit will be skipped."
+          fi
+          if [ "$dockerfile" = false ]; then
+            echo "::notice title=container gates skipped::backend/Dockerfile not found. Container build, SBOM and Trivy will be skipped."
+          fi
+
+  # ---------- G1: pull request (also runs on push to main as part of G2) ----------
+
+  g1-lint-format:
+    name: G1 lint and format (ruff)
+    needs: detect
+    if: needs.detect.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install ruff
+        run: pip install "ruff>=0.6,<1"
+      - name: Ruff lint
+        working-directory: backend
+        run: ruff check .
+      - name: Ruff format check
+        working-directory: backend
+        run: ruff format --check .
+
+  g1-import-linter:
+    name: G1 import boundaries (import-linter)
+    needs: detect
+    if: needs.detect.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install import-linter
+        run: pip install "import-linter>=2,<3"
+      - name: Check module contracts
+        working-directory: backend
+        run: lint-imports
+
+  g1-pytest:
+    name: G1 backend tests (pytest)
+    needs: detect
+    if: needs.detect.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      # Assumes backend/pyproject.toml declares a `dev` extra with pytest. Adjust when the backend lands.
+      - name: Install backend
+        working-directory: backend
+        run: pip install -e ".[dev]"
+      # The `live` marker (real model calls) is opt-in and only runs during regression (CLAUDE.md section 4).
+      - name: Run pytest
+        working-directory: backend
+        run: python -m pytest -q -m "not live"
+
+  g1-secrets-scan:
+    name: G1 secrets scan (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Full history is needed so gitleaks scans every commit in the pull request.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Image tag is pinned. The default rules apply; .gitleaks.toml adds no allowlist.
+      - name: Scan for secrets
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/repo" -w /repo \
+            ghcr.io/gitleaks/gitleaks:v8.24.0 \
+            detect --source /repo --config /repo/.gitleaks.toml \
+            --redact --no-banner --exit-code 1
+
+  g1-sast-semgrep:
+    name: G1 SAST (Semgrep, default rules)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Semgrep
+        run: pip install "semgrep>=1,<2"
+      # Fails on ERROR (high) findings only. On pull requests, only findings absent from the base
+      # commit fail the build ("no new high findings", TEST_STRATEGY section 8).
+      - name: Run Semgrep
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          args=(scan --config auto --severity ERROR --error --metrics=off)
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            args+=(--baseline-commit "$BASE_SHA")
+          fi
+          semgrep "${args[@]}"
+
+  g1-dependency-audit:
+    name: G1 dependency audit (pip-audit)
+    needs: detect
+    if: needs.detect.outputs.requirements == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install pip-audit
+        run: pip install "pip-audit>=2,<3"
+      - name: Audit each requirements file
+        run: |
+          shopt -s nullglob
+          for f in backend/requirements*.txt; do
+            echo "Auditing $f"
+            pip-audit -r "$f" --strict
+          done
+
+  # ---------- G2: push to main only (runs after G1 jobs above, which also run on push) ----------
+
+  g2-container:
+    name: G2 container build, SBOM and image scan
+    needs: [detect, g1-lint-format, g1-import-linter, g1-pytest, g1-secrets-scan, g1-sast-semgrep, g1-dependency-audit]
+    # The needs list makes G2 wait for every G1 job. `always()` stops a skipped G1 job (for example,
+    # no backend yet) from skipping G2 by cascade. Any G1 failure or cancellation still blocks G2.
+    if: >-
+      always() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.detect.outputs.dockerfile == 'true' &&
+      needs.g1-lint-format.result != 'failure' && needs.g1-lint-format.result != 'cancelled' &&
+      needs.g1-import-linter.result != 'failure' && needs.g1-import-linter.result != 'cancelled' &&
+      needs.g1-pytest.result != 'failure' && needs.g1-pytest.result != 'cancelled' &&
+      needs.g1-secrets-scan.result != 'failure' && needs.g1-secrets-scan.result != 'cancelled' &&
+      needs.g1-sast-semgrep.result != 'failure' && needs.g1-sast-semgrep.result != 'cancelled' &&
+      needs.g1-dependency-audit.result != 'failure' && needs.g1-dependency-audit.result != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build backend image
+        run: docker build -t sentineltrace-backend:ci -f backend/Dockerfile backend
+
+      - name: Generate SBOM (Syft, SPDX JSON)
+        uses: anchore/sbom-action@v0
+        with:
+          image: sentineltrace-backend:ci
+          format: spdx-json
+          output-file: sbom.spdx.json
+          upload-artifact: true
+          upload-release-assets: false
+
+      # Fails on CRITICAL or HIGH findings that have a fix. Waivers are a follow-up (a dated ignore file).
+      - name: Scan image (Trivy)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: sentineltrace-backend:ci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+      # PLACEHOLDER, NOT WIRED. Keyless cosign signing (Sigstore) needs `id-token: write` on this job,
+      # and the registry does not exist yet (ADR-005 is open). No signing keys are stored in this
+      # repository. When wired, sign the image digest after it is pushed and attach the SBOM.
+      - name: Sign image with cosign (placeholder)
+        run: |
+          echo "::notice title=cosign not wired::Image signing is a placeholder. No registry or keys exist yet."

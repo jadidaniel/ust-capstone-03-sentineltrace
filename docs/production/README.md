@@ -15,7 +15,8 @@ This folder plans the move of the capstone prototype to a production application
 | 3 | [TECH_SPEC.md](TECH_SPEC.md) | How it is built: stack, repository layout, API conventions, domain model, jobs, gateway contract, frontend, configuration |
 | 4 | [TEST_STRATEGY.md](TEST_STRATEGY.md) | How it is proven: test levels, traceability, AI evaluation, non-functional and security tests, release gates |
 | 5 | [DEPLOYMENT.md](DEPLOYMENT.md) | How it is released and run: environments, pipeline, migrations, canary, network controls, backup and DR, operations |
-| 6 | [ROADMAP.md](ROADMAP.md) | When and who: sprints, milestones, team, dependencies, risks, open decisions |
+| 6 | [CI.md](CI.md) | Which CI job implements each release gate (G1, G2), with the tool and what fails the build; placeholders |
+| 7 | [ROADMAP.md](ROADMAP.md) | When and who: sprints, milestones, team, dependencies, risks, open decisions |
 | ADR | [adr/](adr/) | Decisions and their status |
 
 ## Decision status

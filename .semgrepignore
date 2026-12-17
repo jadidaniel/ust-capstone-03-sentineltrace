@@ -1,0 +1,5 @@
+# Semgrep scan exclusions (gitignore syntax). The SAST gate scans code, not data or prose.
+# Synthetic ledger and sanctions data, run logs and Markdown documents would only add noise.
+data/
+logs/
+docs/
