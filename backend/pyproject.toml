@@ -34,6 +34,8 @@ dependencies = [
     "SQLAlchemy==2.1.10",
     "alembic==1.20.1",
     "psycopg[binary]==3.3.10",
+    # Rate limits and the LLM breaker (S0.3; newest versions checked against the index)
+    "redis==8.2.1",
 ]
 
 [project.optional-dependencies]
@@ -42,6 +44,7 @@ dev = [
     "httpx==0.29.0",
     "ruff==0.17.7",
     "import-linter==2.17",
+    "fakeredis==2.41.0",
 ]
 
 [tool.setuptools.packages.find]

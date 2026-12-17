@@ -132,3 +132,37 @@ pyproject.toml         project, ruff, pytest and import-linter configuration
 ```
 
 The module packages hold the schema v1 models and repositories (see Database), and the audit, sar and cases services (see Audit); the other modules are still empty. A module's `repository/` and `models/` packages must not be imported by another module, and inside a module `api/` must not import `repository/` or `models/`, and `service/` must not import `api/`.
+The module packages hold the schema v1 models and repositories (see Database); the other modules are still empty. A module's `repository/` and `models/` packages must not be imported by another module, and inside a module `api/` must not import `repository/` or `models/`, and `service/` must not import `api/`.
+
+## Rate limits and breaker
+
+Both use Redis (`REDIS_URL`, or `REDIS_URL_FILE` when the URL carries a password). Settings and defaults
+come from TECH_SPEC section 9.
+
+**Per-user rate limit** (`app/core/ratelimit.py`, PRD NFR-05). Fixed window per key
+`rl:v1:<route>:<user_id>`; the key never includes the request body. Default
+`RATE_LIMIT_PER_USER_MIN=10` per minute on drafting and onboarding routes. A route opts in with
+`Depends(rate_limit(route_name, limit))`. Over the limit the response is 429 with `Retry-After`
+(seconds left in the window) and an RFC 7807 body that carries no request values. The factory
+is not registered on any route yet, because this branch has no drafting or onboarding routes.
+
+**Fail closed.** If Redis cannot be reached, the limiter refuses: 503 with a problem body. A missing
+user ID gets 401. Nothing is admitted because a counter could not be read.
+
+**Circuit breaker** (`app/modules/ai_gateway/breaker.py`, ARCHITECTURE 6.3, FR-AI-08). The state is
+in Redis, so every replica sees the same breaker. Settings: `BREAKER_FAILURE_THRESHOLD` (default 3)
+and `BREAKER_COOLDOWN_S` (default 30).
+
+| State | Behaviour |
+| --- | --- |
+| `closed` | Calls go to Claude. Failures count in a window; `BREAKER_FAILURE_THRESHOLD` failures open it. A success clears the count. |
+| `open` | Calls skip Claude and go to the fallback until `BREAKER_COOLDOWN_S` has passed. |
+| `half_open` (derived) | After the cool-down, one probe wins a Redis `SET NX` lock and calls Claude. Other callers get the fallback. A successful probe closes the breaker. A failed probe reopens it with a new cool-down. The probe lock expires after 120 s, so a probe that never reports cannot hold the breaker half-open. |
+
+If Redis is unreachable, the breaker answers "not allowed" and the call goes to the fallback. The breaker
+is connected to `LLMRouter` through its existing `breaker=` argument. The default is still the in-process
+breaker, so nothing reads `REDIS_URL` for the breaker yet.
+
+**Not verified.** The tests run on fakeredis only, not a real Redis. The fixed-window behaviour at a
+window boundary, the Lua-free MULTI transactions, Redis Cluster and failover, and clock skew between
+hosts (the breaker uses wall-clock `time.time`) are untested.

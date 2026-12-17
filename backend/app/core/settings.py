@@ -18,13 +18,16 @@ from urllib.parse import urlsplit
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
-SecretName = Literal["database_password", "session_key", "oidc_client_secret", "audit_hash_key"]
+SecretName = Literal[
+    "database_password", "session_key", "oidc_client_secret", "audit_hash_key", "redis_url"
+]
 
 _SECRET_FILE_FIELDS: dict[SecretName, str] = {
     "database_password": "database_password_file",
     "session_key": "session_key_file",
     "oidc_client_secret": "oidc_client_secret_file",
     "audit_hash_key": "audit_hash_key_file",
+    "redis_url": "redis_url_file",
 }
 
 # Secrets that must be present and readable before the service starts in prod.
@@ -92,6 +95,14 @@ class Settings(BaseSettings):
     # Observability (TECH_SPEC section 9). No secret: the OTLP endpoint must not carry credentials.
     otel_exporter_otlp_endpoint: str | None = None
     otel_service_name: str = Field(default="sentineltrace-api", min_length=1, max_length=64)
+    # S0.3: rate limits and breaker (TECH_SPEC section 9). Defaults: the prototype values
+    # (app/guardrails/l1_gateway.py CircuitBreaker: 3 failures, 30 s cool-down) and 10 per
+    # minute per user on drafting and onboarding routes.
+    redis_url: str | None = None  # no password in this value; use REDIS_URL_FILE for auth
+    redis_url_file: Path | None = None
+    rate_limit_per_user_min: int = Field(default=10, ge=1)
+    breaker_failure_threshold: int = Field(default=3, ge=1)
+    breaker_cooldown_s: float = Field(default=30.0, gt=0)
 
     @classmethod
     def settings_customise_sources(
@@ -146,6 +157,19 @@ class Settings(BaseSettings):
             raise SettingsError("OTEL_EXPORTER_OTLP_ENDPOINT must not embed credentials")
         return candidate.rstrip("/")
 
+    @field_validator("redis_url")
+    @classmethod
+    def _reject_password_in_redis_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        try:
+            has_password = urlsplit(value).password is not None
+        except ValueError:
+            raise SettingsError("REDIS_URL is not a valid URL") from None
+        if has_password:
+            raise SettingsError("REDIS_URL must not embed a password; use REDIS_URL_FILE")
+        return value
+
     @model_validator(mode="after")
     def _require_production_inputs(self) -> Self:
         if self.environment is not Environment.PROD:
@@ -165,3 +189,14 @@ class Settings(BaseSettings):
         """
         field = _SECRET_FILE_FIELDS[name]
         return resolve_secret(field.upper(), getattr(self, field))
+
+    def redis_url_value(self) -> SecretStr | None:
+        """Return the Redis URL: from REDIS_URL_FILE when set (authenticated), else REDIS_URL.
+
+        Returns None when neither is set, so the caller can fail closed on limits.
+        """
+        if self.redis_url_file is not None:
+            return self.secret("redis_url")
+        if self.redis_url is not None:
+            return SecretStr(self.redis_url)
+        return None
