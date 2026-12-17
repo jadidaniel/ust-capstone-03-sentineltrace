@@ -12,3 +12,5 @@ logs/
 data/aml_ledger.db
 data/users.db
 models/
+# Backend module packages (ARCHITECTURE section 4): the models/ layer is source code, not ML weights
+!backend/app/modules/*/models/
