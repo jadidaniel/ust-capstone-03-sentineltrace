@@ -46,6 +46,8 @@ Settings are read by `app/core/settings.py`. A secret is never a plain variable.
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID` | no | Identity provider settings (used from S0.1 OIDC work). |
 | `OIDC_CLIENT_SECRET_FILE` | yes | Path to the BFF client secret. Required in `prod`. |
 | `AUDIT_HASH_KEY_FILE` | yes | Optional path to the HMAC key for the audit chain. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | no | OTLP/HTTP collector base URL. Unset means no export. Must be http or https, with no credentials. |
+| `OTEL_SERVICE_NAME` | no | Resource `service.name`. Default `sentineltrace-api`. |
 
 Rules:
 
@@ -72,6 +74,33 @@ Tests:
 
 Verified only on PostgreSQL, not on SQLite: the `audit_event` and `sar_version` triggers (`RAISE EXCEPTION`, `TRUNCATE` trigger), the optional `app_role` revoke, and the PostgreSQL column types.
 
+## Observability
+
+Source: `app/core/telemetry.py` (traces and metrics), `app/core/json_logging.py` (logs), `app/core/http_metrics.py` (HTTP timing). Wired in `app/main.py`. TECH_SPEC section 10.
+
+Configuration: `OTEL_EXPORTER_OTLP_ENDPOINT` (OTLP/HTTP base URL, no credentials, for example `http://otel-collector:4318`) and `OTEL_SERVICE_NAME` (default `sentineltrace-api`). The resource carries `service.name` and `deployment.environment.name` (from `ENVIRONMENT`). With no endpoint, the providers have no exporter or reader, so nothing leaves the process. If the exporters cannot be built, the failure is logged by exception type and the app runs without export.
+
+Traces: `start_span(name, attributes)` opens a span. Only these attribute keys are kept: `tenant.id`, `actor.id` (pseudonymous), `case.id`, `model.provider`, `model.purpose`, `guardrail.control`, `guardrail.decision`, `job.queue`. Values must be a number, a bool, or a string of at most 128 characters. Any other key or value is dropped and counted in `span_attribute_dropped_total`. A failing block sets `error.type` (the exception class name) and ERROR status. The exception message is not recorded. Spans are not created per HTTP request yet (no FastAPI instrumentation package is pinned).
+
+Metrics (exact names):
+
+| Instrument | Type | Labels |
+| --- | --- | --- |
+| `drafting_duration_seconds` | histogram (s) | none |
+| `llm_fallback_total` | counter | `reason` |
+| `guardrail_block_total` | counter | `control` |
+| `queue_depth` | observable gauge, set with `queue_depth_setter()` | `queue` |
+| `job_failures_total` | counter | `queue` |
+| `audit_write_failures_total` | counter (alert at 1) | none |
+| `http_request_duration_seconds` | histogram (s) | `route`, `method`, `status_class` |
+| `span_attribute_dropped_total` | counter (added here, not in TECH_SPEC) | none |
+
+HTTP labels: `route` is the route template (`/api/v1/cases/{case_id}`), or `unmatched`. `method` is one of GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS, or `OTHER`. `status_class` is `2xx` to `5xx`.
+
+Logs: one JSON object per record, through the standard `logging` module. Allowed fields: `timestamp`, `level`, `logger`, `message`, `error.type`, `guardrail.control`, `guardrail.decision`, `job.queue`, `tenant.id`, `case.id`, `actor.id`, `route`, `status_class`, `status_code`, `duration_ms`. Any other field is removed. Exception text and tracebacks are not written. Card-shaped values (13 to 19 digits that pass Luhn) and SSN shapes in the message or an allowed string are replaced by `[REDACTED]`. Callers should still keep input values out of messages.
+
+Not verified: no collector has run. The `otel-collector` service in `docker-compose.prod.yml` has not been started, so no span or metric has been received by a real collector. The exporter tests use the SDK in-memory exporter and reader. Alerts from TECH_SPEC section 10 (audit failure, chain break, breaker open, drafting p95, queue depth) are not defined yet.
+
 ## Layout
 
 ```
@@ -80,6 +109,9 @@ app/
   core/settings.py     settings and secret resolution
   core/errors.py       RFC 7807 problem details (names field and rule, no values)
   core/security_headers.py  TECH_SPEC section 3 headers on every response
+  core/telemetry.py    OpenTelemetry providers, span allowlist, metric instruments
+  core/json_logging.py JSON log formatter with a field allowlist
+  core/http_metrics.py HTTP timing middleware (route template labels)
   modules/<name>/      api/ service/ repository/ models/ schemas/ per module
 tests/                 pytest suite
 pyproject.toml         project, ruff, pytest and import-linter configuration

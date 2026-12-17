@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Literal, Self
 from urllib.parse import urlsplit
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 SecretName = Literal["database_password", "session_key", "oidc_client_secret", "audit_hash_key"]
@@ -89,6 +89,10 @@ class Settings(BaseSettings):
 
     audit_hash_key_file: Path | None = None
 
+    # Observability (TECH_SPEC section 9). No secret: the OTLP endpoint must not carry credentials.
+    otel_exporter_otlp_endpoint: str | None = None
+    otel_service_name: str = Field(default="sentineltrace-api", min_length=1, max_length=64)
+
     @classmethod
     def settings_customise_sources(
         cls,
@@ -124,6 +128,23 @@ class Settings(BaseSettings):
                 "DATABASE_URL must not embed a password; use DATABASE_PASSWORD_FILE"
             )
         return value
+
+    @field_validator("otel_exporter_otlp_endpoint")
+    @classmethod
+    def _check_otlp_endpoint(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        candidate = value.strip()
+        try:
+            parts = urlsplit(candidate)
+            _ = parts.port  # raises ValueError for a malformed port
+        except ValueError:
+            raise SettingsError("OTEL_EXPORTER_OTLP_ENDPOINT is not a valid URL") from None
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise SettingsError("OTEL_EXPORTER_OTLP_ENDPOINT must be an http or https URL")
+        if parts.username is not None or parts.password is not None:
+            raise SettingsError("OTEL_EXPORTER_OTLP_ENDPOINT must not embed credentials")
+        return candidate.rstrip("/")
 
     @model_validator(mode="after")
     def _require_production_inputs(self) -> Self:

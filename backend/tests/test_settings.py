@@ -142,3 +142,46 @@ def test_database_url_with_embedded_password_is_rejected() -> None:
 def test_unknown_environment_is_rejected() -> None:
     with pytest.raises(SettingsError, match="ENVIRONMENT must be one of"):
         Settings(_env_file=None, environment="production")
+
+
+def test_telemetry_settings_defaults() -> None:
+    settings = Settings(_env_file=None, environment="test")
+
+    assert settings.otel_exporter_otlp_endpoint is None
+    assert settings.otel_service_name == "sentineltrace-api"
+
+
+def test_telemetry_settings_read_standard_otel_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel-collector:4318/")
+    monkeypatch.setenv("OTEL_SERVICE_NAME", "sentineltrace-test")
+
+    settings = Settings(_env_file=None, environment="test")
+
+    assert settings.otel_exporter_otlp_endpoint == "http://otel-collector:4318"
+    assert settings.otel_service_name == "sentineltrace-test"
+
+
+def test_empty_otlp_endpoint_means_no_export(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "   ")
+
+    assert Settings(_env_file=None, environment="test").otel_exporter_otlp_endpoint is None
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "ftp://otel-collector:4318",
+        "otel-collector:4318",
+        "http://user:synthetic-otlp-pw@otel-collector:4318",
+        "http://otel-collector:notaport",
+    ],
+)
+def test_otlp_endpoint_rejects_bad_values_without_echoing_them(
+    endpoint: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
+
+    with pytest.raises(SettingsError, match="OTEL_EXPORTER_OTLP_ENDPOINT") as info:
+        Settings(_env_file=None, environment="test")
+
+    assert "synthetic-otlp-pw" not in str(info.value)
