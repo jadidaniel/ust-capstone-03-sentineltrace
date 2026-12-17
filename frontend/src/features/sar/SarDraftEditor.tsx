@@ -19,6 +19,7 @@ import { SECTION_LABELS, statusLabel, statusTone } from '../../lib/format';
 import { sarApi } from './sarApi';
 import { sarErrorText } from './sarMessages';
 import type { SarDraft } from './types';
+import { DraftGuidanceNote } from '../guidance/DraftGuidanceNote';
 
 const SECTION_KEYS = Object.keys(SECTION_LABELS);
 
@@ -136,6 +137,7 @@ export function SarDraftEditor({ draftId }: { draftId: string }) {
           <Typography>Prompt version: {draft.prompt_version}</Typography>
           <Typography>Model: {draft.model_id}</Typography>
           <Typography>Provider: {draft.provider_label}</Typography>
+          <DraftGuidanceNote guidance={draft.guidance} />
           <Typography>Human review required: Yes, a Compliance Officer must approve</Typography>
           {draft.decision && (
             <Typography>

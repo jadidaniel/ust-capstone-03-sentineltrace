@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -29,6 +30,7 @@ from app.modules.cases.models import Alert, Case
 from app.modules.identity.models import AppUser, Tenant
 from app.modules.sar.api import configure_sar
 from app.modules.sar.schemas.ports import (
+    GuidanceRetriever,
     LedgerFinding,
     LedgerSnapshot,
     LedgerTransaction,
@@ -169,6 +171,22 @@ class World:
 
 @pytest.fixture
 def world(sqlite_engine: Engine, tmp_path: Path) -> Iterator[World]:  # noqa: F811
+    with make_world(sqlite_engine, tmp_path) as built:
+        yield built
+
+
+@pytest.fixture
+def guided_world(sqlite_engine: Engine, tmp_path: Path) -> Callable[..., object]:  # noqa: F811
+    """Build a world with a guidance retriever: ``with guided_world(retriever) as world:``."""
+    return lambda guidance: make_world(sqlite_engine, tmp_path, guidance)
+
+
+@contextmanager
+def make_world(
+    sqlite_engine: Engine,  # noqa: F811
+    tmp_path: Path,
+    guidance: GuidanceRetriever | None = None,
+) -> Iterator[World]:
     tenant = Tenant(id=uuid.uuid4(), slug="tenant-sar")
     people = {
         name: AppUser(id=uuid.uuid4(), tenant_id=tenant.id, external_subject=f"sub-{name}-001")
@@ -236,6 +254,7 @@ def world(sqlite_engine: Engine, tmp_path: Path) -> Iterator[World]:  # noqa: F8
         case_access=access,
         queue=queue,
         clock=clock,
+        guidance=guidance,
     )
     worker = build_worker(
         session_factory=session_factory,
@@ -243,6 +262,7 @@ def world(sqlite_engine: Engine, tmp_path: Path) -> Iterator[World]:  # noqa: F8
         ledger=ledger,
         model=gateway,
         clock=clock,
+        guidance=guidance,
     )
     queue.bind(worker.run)
 

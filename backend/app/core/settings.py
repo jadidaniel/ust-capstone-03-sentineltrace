@@ -96,6 +96,18 @@ class Settings(BaseSettings):
     # KYC routes answer 503 (fail closed).
     watchlist_file: Path | None = None
 
+    # Guidance retrieval (ADR-007, FR-RAG). Off unless RAG_ENABLED is true; then the embedding
+    # model must be pinned (name, revision, weights digest) or startup refuses. The weights are
+    # read from RAG_MODEL_DIR only; nothing is downloaded at runtime.
+    rag_enabled: bool = False
+    rag_corpus_dir: Path | None = None
+    rag_top_k: int = Field(default=4, ge=1, le=20)
+    rag_similarity_floor: float = Field(default=0.30, ge=-1.0, le=1.0)
+    rag_embedding_model: str | None = None
+    rag_embedding_revision: str | None = None
+    rag_embedding_digest: str | None = None
+    rag_model_dir: Path | None = None
+
     # Observability (TECH_SPEC section 9). No secret: the OTLP endpoint must not carry credentials.
     otel_exporter_otlp_endpoint: str | None = None
     otel_service_name: str = Field(default="sentineltrace-api", min_length=1, max_length=64)

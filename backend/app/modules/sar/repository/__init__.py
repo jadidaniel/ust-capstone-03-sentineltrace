@@ -10,6 +10,8 @@ from app.modules.sar.models import (
     Approval,
     FilingRecord,
     SarDraft,
+    SarDraftGuidance,
+    SarDraftGuidancePassage,
     SarDraftMeta,
     SarJob,
     SarVersion,
@@ -19,6 +21,40 @@ from app.modules.sar.models import (
 class SarRepository:
     def __init__(self, session: Session) -> None:
         self._session = session
+
+    def add_guidance(
+        self,
+        tenant_id: uuid.UUID,
+        draft_id: uuid.UUID,
+        status: str,
+        passages: list[tuple[str, int, str]],
+    ) -> None:
+        self._session.add(SarDraftGuidance(draft_id=draft_id, tenant_id=tenant_id, status=status))
+        self._session.flush()
+        for doc_id, version, passage_id in passages:
+            self._session.add(
+                SarDraftGuidancePassage(
+                    draft_id=draft_id, doc_id=doc_id, version=version, passage_id=passage_id
+                )
+            )
+        self._session.flush()
+
+    def get_guidance(
+        self, tenant_id: uuid.UUID, draft_id: uuid.UUID
+    ) -> tuple[str, list[tuple[str, int, str]]] | None:
+        head = self._session.scalars(
+            select(SarDraftGuidance).where(
+                SarDraftGuidance.tenant_id == tenant_id, SarDraftGuidance.draft_id == draft_id
+            )
+        ).first()
+        if head is None:
+            return None
+        rows = self._session.scalars(
+            select(SarDraftGuidancePassage)
+            .where(SarDraftGuidancePassage.draft_id == draft_id)
+            .order_by(SarDraftGuidancePassage.doc_id, SarDraftGuidancePassage.passage_id)
+        )
+        return head.status, [(r.doc_id, r.version, r.passage_id) for r in rows]
 
     def add_draft(self, draft: SarDraft) -> None:
         self._session.add(draft)

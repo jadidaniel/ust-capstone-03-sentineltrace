@@ -1,0 +1,12 @@
+{
+  "description": "Retrieval golden set: typology -> passage IDs that must appear in the top k. FIXTURE corpus.",
+  "cases": [
+    {"typology": "structuring", "expected": ["typology-structuring#p01"]},
+    {"typology": "smurfing", "expected": ["typology-smurfing#p01"]},
+    {"typology": "mule_account", "expected": ["typology-mule-account#p01"]},
+    {"typology": "rapid_movement", "expected": ["typology-rapid-movement#p01"]},
+    {"typology": "card_exposure", "expected": ["typology-card-exposure#p01"]},
+    {"typology": "velocity", "expected": ["typology-rapid-movement#p01"]},
+    {"typology": "card_data_exposure", "expected": ["typology-card-exposure#p01"]}
+  ]
+}

@@ -26,6 +26,7 @@ import { isOfficer } from '../auth/roles';
 import { ErrorNotice, StatusChip } from '../components/Notice';
 import { usePageTitle } from '../components/usePageTitle';
 import { screeningFor } from '../features/findings';
+import { GuidancePanel } from '../features/guidance/GuidancePanel';
 import { caseStatus, formatUsd, narrativeText, nice, SECTION_LABELS, statusLabel, statusTone } from '../lib/format';
 import { SCREENS } from '../routes/screens';
 import type { CaseRecord } from '../api/types';
@@ -216,6 +217,8 @@ export function CaseWorkspacePage() {
           ))}
         </Paper>
       </Box>
+
+      <GuidancePanel caseId={caseId} />
 
       <Box sx={{ mt: 3 }}>
         {pending && !officer && (

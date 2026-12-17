@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -28,6 +28,9 @@ from app.modules.sar.repository import SarRepository
 from app.modules.sar.schemas.ports import (
     GatewayBlockedError,
     GatewayUnavailableError,
+    GuidanceResult,
+    GuidanceRetriever,
+    LedgerFinding,
     LedgerReader,
     ModelGateway,
     ModelOutput,
@@ -40,6 +43,7 @@ from app.modules.sar.service.grounding import (
     normalise_narrative,
 )
 from app.modules.sar.service.prompts import (
+    GUIDANCE_SUFFIX,
     NARRATIVE_MAX_TOKENS,
     PROMPT_ID,
     PROMPT_TEMPLATE,
@@ -68,6 +72,7 @@ class DraftingWorker:
     model: ModelGateway
     retention_years: int = 5
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+    guidance: GuidanceRetriever | None = None
 
     def run(self, tenant_id: uuid.UUID, job_id: uuid.UUID) -> None:
         """Entry point for a queue handler. Never raises for an expected failure."""
@@ -113,6 +118,15 @@ class DraftingWorker:
 
         txn_text, finding_text = document_texts(snapshot)
         documents = [("transactions", txn_text), ("findings", finding_text)]
+        guidance_status, shown = self._guidance_for(snapshot.findings)
+        prompt_template = PROMPT_TEMPLATE
+        if shown:
+            # Untrusted reference text. It travels as a gateway document, so P09 and P10 run on
+            # it, and the grounding gate below still checks only against the ledger.
+            documents.append(
+                ("guidance", "\n".join(f"[{p.passage_id}] {p.text}" for p in shown.passages))
+            )
+            prompt_template += GUIDANCE_SUFFIX
 
         def attempt(prompt: str) -> ModelOutput:
             try:
@@ -134,7 +148,7 @@ class DraftingWorker:
                     "provider_unavailable", {"message": "No model provider answered."}
                 ) from None
 
-        output = attempt(PROMPT_TEMPLATE)
+        output = attempt(prompt_template)
         self._progress(tenant_id, job_id, 60)
         try:
             check_narrative(output.text, snapshot)
@@ -142,7 +156,7 @@ class DraftingWorker:
             if first.code != "missing_sections":
                 raise self._grounding_failure(first) from None
             # One re-ask that names only the missing labels; the same guardrails run again.
-            retry = PROMPT_TEMPLATE + RETRY_SUFFIX.format(missing=", ".join(first.missing))
+            retry = prompt_template + RETRY_SUFFIX.format(missing=", ".join(first.missing))
             output = attempt(retry)
             try:
                 check_narrative(output.text, snapshot)
@@ -158,7 +172,18 @@ class DraftingWorker:
                     },
                 ) from None
         self._progress(tenant_id, job_id, 85)
-        self._save(tenant_id, job_id, case_id, requester_id, output)
+        self._save(tenant_id, job_id, case_id, requester_id, output, guidance_status, shown)
+
+    def _guidance_for(self, findings: Sequence[LedgerFinding]) -> tuple[str, GuidanceResult | None]:
+        """Retrieve guidance by typology only. A failure never fails the draft; it is recorded."""
+        if self.guidance is None:
+            return "not_configured", None
+        try:
+            result = self.guidance.retrieve([f.typology for f in findings])
+        except Exception as exc:
+            log.warning("guidance retrieval failed: %s", type(exc).__name__)
+            return "unavailable", None
+        return result.status, (result if result.passages else None)
 
     @staticmethod
     def _grounding_failure(error: GroundingError) -> JobFailedError:
@@ -178,6 +203,8 @@ class DraftingWorker:
         case_id: uuid.UUID,
         requester_id: uuid.UUID,
         output: ModelOutput,
+        guidance_status: str,
+        shown: GuidanceResult | None,
     ) -> None:
         with self.session_factory() as session:
             try:
@@ -211,6 +238,12 @@ class DraftingWorker:
                     author_id=requester_id,
                     content=normalise_narrative(output.text),
                     audit=audit,
+                )
+                repo.add_guidance(
+                    tenant_id,
+                    draft.id,
+                    guidance_status,
+                    [(p.doc_id, p.version, p.passage_id) for p in shown.passages] if shown else [],
                 )
                 job = repo.get_job(tenant_id, job_id)
                 if job is None:

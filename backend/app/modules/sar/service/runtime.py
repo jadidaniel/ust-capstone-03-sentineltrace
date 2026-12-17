@@ -15,6 +15,7 @@ from app.modules.audit.schemas import AuditRecorder
 from app.modules.sar.schemas.ports import (
     CaseAccess,
     DraftQueue,
+    GuidanceRetriever,
     LedgerReader,
     ModelGateway,
     Principal,
@@ -33,6 +34,7 @@ def build_runtime(
     case_access: CaseAccess,
     queue: DraftQueue,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    guidance: GuidanceRetriever | None = None,
 ) -> SarRuntime:
     def service_factory(session: Session) -> SarService:
         return SarService(
@@ -41,6 +43,7 @@ def build_runtime(
             ledger=ledger,
             case_access=case_access,
             clock=clock,
+            guidance=guidance,
         )
 
     return SarRuntime(
@@ -59,6 +62,7 @@ def build_worker(
     model: ModelGateway,
     retention_years: int = 5,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    guidance: GuidanceRetriever | None = None,
 ) -> DraftingWorker:
     return DraftingWorker(
         session_factory=session_factory,
@@ -67,4 +71,5 @@ def build_worker(
         model=model,
         retention_years=retention_years,
         clock=clock,
+        guidance=guidance,
     )

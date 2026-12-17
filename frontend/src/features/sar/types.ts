@@ -1,5 +1,6 @@
 // Response shapes of the production SAR API (backend/app/modules/sar/schemas/views.py).
 // Text is rendered as React children, never as HTML.
+import type { DraftGuidance } from '../guidance/types';
 
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed';
 export type DraftStatus = 'pending_officer_approval' | 'approved' | 'rejected' | 'filed';
@@ -73,6 +74,8 @@ export interface SarDraft {
   legal_hold: boolean;
   retain_until: string;
   created_at: string;
+  /** Passages the model was shown (FR-RAG-07). Absent on drafts from before guidance existed. */
+  guidance?: DraftGuidance;
 }
 
 /** The export contract (FR-SAR-06): narrative plus the AI label and provenance. */

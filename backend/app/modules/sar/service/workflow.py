@@ -42,13 +42,17 @@ from app.modules.sar.schemas.errors import (
     SarValidationError,
     etag_for,
 )
-from app.modules.sar.schemas.ports import CaseAccess, LedgerReader, Principal
+from app.modules.sar.schemas.ports import CaseAccess, GuidanceRetriever, LedgerReader, Principal
 from app.modules.sar.schemas.sar_schema import parse_5ws
 from app.modules.sar.schemas.views import (
     DecisionView,
+    DraftGuidance,
     DraftStatus,
     DraftView,
     FilingView,
+    GuidanceCitation,
+    GuidancePanelView,
+    GuidancePassageView,
     JobFailure,
     JobView,
     VersionView,
@@ -91,7 +95,9 @@ class SarService:
         ledger: LedgerReader,
         case_access: CaseAccess,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        guidance: GuidanceRetriever | None = None,
     ) -> None:
+        self._guidance = guidance
         self._session = session
         self._repo = SarRepository(session)
         self._audit = audit
@@ -266,6 +272,44 @@ class SarService:
             legal_hold=meta.legal_hold,
             retain_until=_utc(meta.retain_until),
             created_at=_utc(draft.created_at),
+            guidance=self._draft_guidance(draft),
+        )
+
+    def _draft_guidance(self, draft: SarDraft) -> DraftGuidance:
+        stored = self._repo.get_guidance(draft.tenant_id, draft.id)
+        if stored is None:
+            return DraftGuidance()
+        status, passages = stored
+        return DraftGuidance(
+            status=status,  # type: ignore[arg-type]
+            passages=[GuidanceCitation(doc_id=d, version=v, passage_id=p) for d, v, p in passages],
+        )
+
+    def get_guidance(self, principal: Principal, case_id: uuid.UUID) -> GuidancePanelView:
+        """Retrieval-only guidance for the case's findings. Makes no model call (FR-RAG-09)."""
+        self._require_case_access(principal, case_id)
+        if self._guidance is None:
+            return GuidancePanelView(status="not_configured")
+        snapshot = self._ledger.load(principal.tenant_id, case_id)
+        try:
+            result = self._guidance.retrieve([f.typology for f in snapshot.findings])
+        except Exception:
+            return GuidancePanelView(status="unavailable")
+        return GuidancePanelView(
+            status=result.status,
+            passages=[
+                GuidancePassageView(
+                    doc_id=p.doc_id,
+                    version=p.version,
+                    passage_id=p.passage_id,
+                    title=p.title,
+                    source=p.source,
+                    usage_terms=p.usage_terms,
+                    text=p.text,
+                    score=p.score,
+                )
+                for p in result.passages
+            ],
         )
 
     def get_draft(self, principal: Principal, draft_id: uuid.UUID) -> DraftView:
@@ -480,6 +524,7 @@ def export_document(view: DraftView) -> dict[str, object]:
         "version_hash": view.current_version_hash,
         "narrative": view.sections,
         "cited_txn_ids": view.cited_txn_ids,
+        "guidance": view.guidance.model_dump(),
         "approved_by": str(view.decision.approver_id) if view.decision else None,
         "filing_recorded_at": view.filing.recorded_at.isoformat() if view.filing else None,
         "transmitted": False,

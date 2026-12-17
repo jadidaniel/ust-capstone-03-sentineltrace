@@ -15,8 +15,15 @@ from typing import Protocol
 
 from sqlalchemy.orm import Session
 
+from app.modules.ai_gateway.schemas.guidance import (
+    GuidancePassage,
+    GuidanceResult,
+    GuidanceRetriever,
+)
 from app.modules.sar.schemas.errors import ExportFile
-from app.modules.sar.schemas.views import DraftView, JobView, VersionView
+from app.modules.sar.schemas.views import DraftView, GuidancePanelView, JobView, VersionView
+
+__all__ = ["GuidancePassage", "GuidanceResult", "GuidanceRetriever"]
 
 # Role values as stored by the identity module (a closed list there; plain strings here).
 ROLE_ANALYST = "analyst"
@@ -149,6 +156,8 @@ class SarOperations(Protocol):
     ) -> tuple[list[DraftView], list[JobView]]: ...
 
     def get_draft(self, principal: Principal, draft_id: uuid.UUID) -> DraftView: ...
+
+    def get_guidance(self, principal: Principal, case_id: uuid.UUID) -> GuidancePanelView: ...
 
     def list_versions(self, principal: Principal, draft_id: uuid.UUID) -> list[VersionView]: ...
 

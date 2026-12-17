@@ -1,4 +1,4 @@
-"""Revisions 0001 and sar_0002 on SQLite: up, down, re-up, and agreement with the ORM."""
+"""Revisions 0001, sar_0002 and rag_0003 on SQLite: up, down, re-up, and agreement with the ORM."""
 
 from typing import Any
 
@@ -7,6 +7,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from sqlalchemy import Engine, inspect, text
 
+import app.modules.ai_gateway.models
 import app.modules.audit.models
 import app.modules.cases.models
 import app.modules.identity.models
@@ -34,6 +35,14 @@ EXPECTED_TABLES = {
     # sar_0002: drafting jobs and draft provenance (MVP-1 SAR drafting).
     "sar_draft_meta",
     "sar_job",
+}
+# rag_0003: guidance corpus, vectors and the per-draft guidance record.
+EXPECTED_TABLES |= {
+    "guidance_document",
+    "guidance_version",
+    "guidance_chunk",
+    "sar_draft_guidance",
+    "sar_draft_guidance_passage",
 }
 EXPECTED_TABLES |= {"kyc_application", "kyc_attestation", "kyc_risk_rating", "kyc_decision"}
 

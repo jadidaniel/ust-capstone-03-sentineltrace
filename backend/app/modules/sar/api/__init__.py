@@ -35,6 +35,7 @@ from app.modules.sar.schemas.views import (
     ApprovalRequest,
     DraftView,
     EditRequest,
+    GuidancePanelView,
     JobView,
     LegalHoldRequest,
     VersionView,
@@ -183,6 +184,15 @@ def start_drafting(
             runtime.queue.enqueue(principal.tenant_id, job.id)
     response.headers["Location"] = f"{request.url.path.split('/cases/')[0]}/sar-jobs/{job.id}"
     return job
+
+
+@router.get("/cases/{case_id}/guidance", response_model=GuidancePanelView)
+def get_case_guidance(
+    case_id: uuid.UUID, response: Response, runtime: Rt, principal: Who
+) -> GuidancePanelView:
+    """Public guidance passages for the case's typologies. Retrieval only; no model call."""
+    response.headers["Cache-Control"] = "no-store"
+    return _run(runtime, principal, lambda s: s.get_guidance(principal, case_id))
 
 
 @router.get("/sar-jobs/{job_id}", response_model=JobView)

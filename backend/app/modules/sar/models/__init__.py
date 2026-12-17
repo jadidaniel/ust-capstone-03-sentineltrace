@@ -256,3 +256,48 @@ class SarJob(Base):
         ),
         Index("ix_sar_job_tenant_id_case_id", "tenant_id", "case_id"),
     )
+
+
+GUIDANCE_STATUSES: tuple[str, ...] = (
+    "used",
+    "below_floor",
+    "no_query",
+    "not_configured",
+    "unavailable",
+)
+
+
+class SarDraftGuidance(Base):
+    """Whether guidance reached the drafting prompt for one draft (FR-RAG-04, FR-RAG-07)."""
+
+    __tablename__ = "sar_draft_guidance"
+
+    draft_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenant.id"), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(in_check("status", GUIDANCE_STATUSES), name="ck_sar_draft_guidance_status"),
+        ForeignKeyConstraint(
+            ["tenant_id", "draft_id"],
+            ["sar_draft.tenant_id", "sar_draft.id"],
+            name="fk_sar_draft_guidance_draft",
+        ),
+    )
+
+
+class SarDraftGuidancePassage(Base):
+    """One passage shown to the model for a draft: document ID, version and passage ID."""
+
+    __tablename__ = "sar_draft_guidance_passage"
+
+    draft_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    doc_id: Mapped[str] = mapped_column(String(96), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    passage_id: Mapped[str] = mapped_column(String(120), primary_key=True)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["draft_id"], ["sar_draft_guidance.draft_id"], name="fk_sar_guidance_passage_draft"
+        ),
+    )

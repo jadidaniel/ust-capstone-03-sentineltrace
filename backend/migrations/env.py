@@ -11,6 +11,7 @@ from alembic import context
 from sqlalchemy import Connection
 
 # Importing each module's models registers its tables on Base.metadata.
+import app.modules.ai_gateway.models
 import app.modules.audit.models
 import app.modules.cases.models
 import app.modules.identity.models

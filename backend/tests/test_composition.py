@@ -290,3 +290,49 @@ def test_create_app_composes_only_when_a_database_is_configured(
     configured = _settings(tmp_path).model_copy(update={"database_url": "postgresql://h/db"})
     create_app(configured)
     assert len(calls) == 1
+
+
+# ------------------------------------------------------------------------ guidance retrieval
+
+
+def _compose_with(settings: Settings, engine: Engine) -> Composed:
+    app = create_app(Settings(_env_file=None, environment="test"))
+    return compose(app, settings, engine=engine, ledger=_Ledger(), queue=FakeQueue())  # type: ignore[arg-type]
+
+
+def test_absent_rag_config_means_no_retrieval(sqlite_engine: Engine, tmp_path: Path) -> None:
+    composed = _compose_with(_settings(tmp_path), sqlite_engine)
+    assert composed.sar_attached is True  # drafting still works, without guidance
+
+
+def test_rag_enabled_with_an_unpinned_model_refuses_to_start(
+    sqlite_engine: Engine, tmp_path: Path
+) -> None:
+    from app.modules.ai_gateway.service.embedding import EmbedderConfigError
+
+    settings = _settings(tmp_path).model_copy(
+        update={"rag_enabled": True, "rag_embedding_model": "BAAI/bge-small-en-v1.5"}
+    )
+    with pytest.raises(EmbedderConfigError, match="REVISION"):
+        _compose_with(settings, sqlite_engine)
+
+
+def test_an_injected_retriever_is_used_instead_of_settings(
+    sqlite_engine: Engine, tmp_path: Path
+) -> None:
+    from app.modules.ai_gateway.schemas.guidance import GuidanceResult
+
+    class Fixed:
+        def retrieve(self, typologies: object, finding_type: str = "narrative") -> GuidanceResult:
+            return GuidanceResult("below_floor")
+
+    app = create_app(Settings(_env_file=None, environment="test"))
+    composed = compose(
+        app,
+        _settings(tmp_path),
+        engine=sqlite_engine,
+        ledger=_Ledger(),  # type: ignore[arg-type]
+        queue=FakeQueue(),
+        guidance=Fixed(),
+    )
+    assert composed.sar_attached is True

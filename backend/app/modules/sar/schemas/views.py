@@ -69,6 +69,41 @@ class FilingView(BaseModel):
     transmitted: Literal[False] = False  # the system has no transmission path (FR-SAR-07)
 
 
+class GuidanceCitation(BaseModel):
+    """A passage the model was shown while drafting (FR-RAG-07). IDs only, no text."""
+
+    doc_id: str
+    version: int
+    passage_id: str
+
+
+class DraftGuidance(BaseModel):
+    """Whether guidance was added to the drafting prompt, and which passages (FR-RAG-04/07)."""
+
+    status: Literal["used", "below_floor", "no_query", "not_configured", "unavailable"] = (
+        "not_configured"
+    )
+    passages: list[GuidanceCitation] = Field(default_factory=list)
+
+
+class GuidancePassageView(BaseModel):
+    doc_id: str
+    version: int
+    passage_id: str
+    title: str
+    source: str
+    usage_terms: str
+    text: str
+    score: float
+
+
+class GuidancePanelView(BaseModel):
+    """Retrieval-only guidance for a case. No model produced any of this text (FR-RAG-09)."""
+
+    status: Literal["used", "below_floor", "no_query", "not_configured", "unavailable"]
+    passages: list[GuidancePassageView] = Field(default_factory=list)
+
+
 class DraftView(BaseModel):
     id: uuid.UUID
     case_id: uuid.UUID
@@ -91,6 +126,7 @@ class DraftView(BaseModel):
     legal_hold: bool
     retain_until: datetime
     created_at: datetime
+    guidance: DraftGuidance = Field(default_factory=DraftGuidance)
 
 
 class EditRequest(StrictModel):

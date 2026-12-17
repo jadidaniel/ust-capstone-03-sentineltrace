@@ -32,6 +32,8 @@ from app.core.session import SESSION_COOKIE, SessionCodec
 from app.core.settings import Settings, SettingsError
 from app.kyc_wiring import attach_kyc
 from app.modules.ai_gateway.router import LLMRouter
+from app.modules.ai_gateway.service.embedding import SentenceTransformerEmbedder, require_pin
+from app.modules.ai_gateway.service.guidance import GuidanceService
 from app.modules.audit.service import AuditWriter
 from app.modules.cases.models import Case
 from app.modules.identity.models import ROLE_VALUES, AppUser
@@ -44,6 +46,7 @@ from app.modules.sar.schemas.ports import (
     ROLE_COMPLIANCE_OFFICER,
     CaseAccess,
     DraftQueue,
+    GuidanceRetriever,
     LedgerReader,
     ModelGateway,
 )
@@ -189,6 +192,24 @@ def _model_gateway(settings: Settings) -> ModelGateway:
     return AiGatewayClient(LLMRouter(breaker=breaker))
 
 
+def _guidance(settings: Settings, factory: Callable[[], Session]) -> GuidanceRetriever | None:
+    """Real retriever when RAG_ENABLED. Unset means no retrieval; an unpinned model refuses."""
+    if not settings.rag_enabled:
+        return None
+    pin = require_pin(
+        settings.rag_embedding_model,
+        settings.rag_embedding_revision,
+        settings.rag_embedding_digest,
+        settings.rag_model_dir,
+    )
+    return GuidanceService(
+        factory,
+        SentenceTransformerEmbedder(pin),
+        top_k=settings.rag_top_k,
+        similarity_floor=settings.rag_similarity_floor,
+    )
+
+
 def compose(
     app: FastAPI,
     settings: Settings,
@@ -199,6 +220,7 @@ def compose(
     queue: DraftQueue | None = None,
     case_access: CaseAccess | None = None,
     watchlist: StaticWatchlist | None = None,
+    guidance: GuidanceRetriever | None = None,
 ) -> Composed:
     """Attach KYC and SAR to ``app``. Any argument overrides the default (tests, later modules)."""
     engine = engine if engine is not None else make_engine(database_url(settings))
@@ -226,8 +248,13 @@ def compose(
     if ledger is not None:
         drafting_queue = queue if queue is not None else InProcessQueue()
         gateway = model if model is not None else _model_gateway(settings)
+        retriever = guidance if guidance is not None else _guidance(settings, factory)
         worker = build_worker(
-            session_factory=factory, audit_factory=AuditWriter, ledger=ledger, model=gateway
+            session_factory=factory,
+            audit_factory=AuditWriter,
+            ledger=ledger,
+            model=gateway,
+            guidance=retriever,
         )
         bind = getattr(drafting_queue, "bind", None)
         if callable(bind):
@@ -242,6 +269,7 @@ def compose(
                 case_access=case_access if case_access is not None else DbCaseAccess(factory),
                 queue=drafting_queue,
                 clock=lambda: datetime.now(UTC),
+                guidance=retriever,
             ),
         )
         sar_attached = True
