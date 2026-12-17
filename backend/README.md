@@ -53,6 +53,25 @@ Rules:
 - In `prod`, startup stops with a message that names the missing variable. It never prints a value.
 - Error messages name a variable and a rule. They never include a configured value or the contents of a secret file.
 
+## Database
+
+Schema v1 (identity, cases, sar, audit) lives in `app/modules/*/models/`. Alembic revision `0001` in `migrations/versions/` creates it. Repositories are in each module's `repository/` package. Nothing creates tables with `create_all`.
+
+Run from `backend/`. The URL comes from `DATABASE_URL`; when `DATABASE_PASSWORD_FILE` is set, the password is read from that file:
+
+```
+ENVIRONMENT=dev DATABASE_URL=sqlite:///./local.db python -m alembic upgrade head
+python -m alembic downgrade base
+python -m alembic -x app_role=sentinel_app upgrade head   # PostgreSQL: also revokes UPDATE, DELETE, TRUNCATE on audit_event
+```
+
+Tests:
+
+- `tests/persistence/` runs on in-memory SQLite, built by the real migration. It covers the constraints SQLite can express (HITL flag, four-eyes, state values, sequence uniqueness, hash chain, tamper detection, append-only triggers).
+- The `postgres` marker covers append-only behaviour on PostgreSQL. Set `TEST_DATABASE_URL` to an empty, disposable database (for example `postgresql+psycopg://user@localhost:5432/sentinel_test`). The tests run the migration there. Without the variable they are skipped.
+
+Verified only on PostgreSQL, not on SQLite: the `audit_event` and `sar_version` triggers (`RAISE EXCEPTION`, `TRUNCATE` trigger), the optional `app_role` revoke, and the PostgreSQL column types.
+
 ## Layout
 
 ```
@@ -66,4 +85,4 @@ tests/                 pytest suite
 pyproject.toml         project, ruff, pytest and import-linter configuration
 ```
 
-The module packages are empty by design. A module's `repository/` and `models/` packages must not be imported by another module, and inside a module `api/` must not import `repository/` or `models/`, and `service/` must not import `api/`.
+The module packages hold the schema v1 models and repositories (see Database); the other modules are still empty. A module's `repository/` and `models/` packages must not be imported by another module, and inside a module `api/` must not import `repository/` or `models/`, and `service/` must not import `api/`.
