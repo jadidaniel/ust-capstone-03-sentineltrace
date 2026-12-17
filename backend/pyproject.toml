@@ -1,0 +1,361 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sentineltrace-backend"
+version = "0.1.0"
+description = "SentinelTrace production backend (S0.1 skeleton)"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "fastapi==0.167.0",
+    "pydantic==2.14.4",
+    "pydantic-settings==2.16.4",
+    "python-dotenv==1.2.4",
+    "uvicorn==0.56.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+    "httpx==0.29.0",
+    "ruff==0.17.7",
+    "import-linter==2.17",
+]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra --strict-markers --strict-config"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "S", "N", "RUF", "C4", "PT", "ANN", "TID"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "ANN401"]
+
+[tool.importlinter]
+root_packages = ["app"]
+include_external_packages = false
+
+[[tool.importlinter.contracts]]
+name = "Layer rule: api must not import repository or models"
+type = "forbidden"
+source_modules = ["app.modules.*.api"]
+forbidden_modules = ["app.modules.*.repository", "app.modules.*.models"]
+
+[[tool.importlinter.contracts]]
+name = "Layer rule: service must not import api"
+type = "forbidden"
+source_modules = ["app.modules.*.service"]
+forbidden_modules = ["app.modules.*.api"]
+
+[[tool.importlinter.contracts]]
+name = "Layer rule: repository must not import api or service"
+type = "forbidden"
+source_modules = ["app.modules.*.repository"]
+forbidden_modules = ["app.modules.*.api", "app.modules.*.service"]
+
+[[tool.importlinter.contracts]]
+name = "Cross-module: identity must not import other modules' repository or models"
+type = "forbidden"
+source_modules = ["app.modules.identity"]
+forbidden_modules = [
+    "app.modules.ingestion.repository",
+    "app.modules.ingestion.models",
+    "app.modules.detection.repository",
+    "app.modules.detection.models",
+    "app.modules.screening.repository",
+    "app.modules.screening.models",
+    "app.modules.cases.repository",
+    "app.modules.cases.models",
+    "app.modules.sar.repository",
+    "app.modules.sar.models",
+    "app.modules.kyc.repository",
+    "app.modules.kyc.models",
+    "app.modules.ai_gateway.repository",
+    "app.modules.ai_gateway.models",
+    "app.modules.audit.repository",
+    "app.modules.audit.models",
+    "app.modules.admin.repository",
+    "app.modules.admin.models",
+    "app.modules.reporting.repository",
+    "app.modules.reporting.models",
+]
+
+[[tool.importlinter.contracts]]
+name = "Cross-module: ingestion must not import other modules' repository or models"
+type = "forbidden"
+source_modules = ["app.modules.ingestion"]
+forbidden_modules = [
+    "app.modules.identity.repository",
+    "app.modules.identity.models",
+    "app.modules.detection.repository",
+    "app.modules.detection.models",
+    "app.modules.screening.repository",
+    "app.modules.screening.models",
+    "app.modules.cases.repository",
+    "app.modules.cases.models",
+    "app.modules.sar.repository",
+    "app.modules.sar.models",
+    "app.modules.kyc.repository",
+    "app.modules.kyc.models",
+    "app.modules.ai_gateway.repository",
+    "app.modules.ai_gateway.models",
+    "app.modules.audit.repository",
+    "app.modules.audit.models",
+    "app.modules.admin.repository",
+    "app.modules.admin.models",
+    "app.modules.reporting.repository",
+    "app.modules.reporting.models",
+]
+
+[[tool.importlinter.contracts]]
+name = "Cross-module: detection must not import other modules' repository or models"
+type = "forbidden"
+source_modules = ["app.modules.detection"]
+forbidden_modules = [
+    "app.modules.identity.repository",
+    "app.modules.identity.models",
+    "app.modules.ingestion.repository",
+    "app.modules.ingestion.models",
+    "app.modules.screening.repository",
+    "app.modules.screening.models",
+    "app.modules.cases.repository",
+    "app.modules.cases.models",
+    "app.modules.sar.repository",
+    "app.modules.sar.models",
+    "app.modules.kyc.repository",
+    "app.modules.kyc.models",
+    "app.modules.ai_gateway.repository",
+    "app.modules.ai_gateway.models",
+    "app.modules.audit.repository",
+    "app.modules.audit.models",
+    "app.modules.admin.repository",
+    "app.modules.admin.models",
+    "app.modules.reporting.repository",
+    "app.modules.reporting.models",
+]
+
+[[tool.importlinter.contracts]]
+name = "Cross-module: screening must not import other modules' repository or models"
+type = "forbidden"
+source_modules = ["app.modules.screening"]
+forbidden_modules = [
+    "app.modules.identity.repository",
+    "app.modules.identity.models",
+    "app.modules.ingestion.repository",
+    "app.modules.ingestion.models",
+    "app.modules.detection.repository",
+    "app.modules.detection.models",
+    "app.modules.cases.repository",
+    "app.modules.cases.models",
+    "app.modules.sar.repository",
+    "app.modules.sar.models",
+    "app.modules.kyc.repository",
+    "app.modules.kyc.models",
+    "app.modules.ai_gateway.repository",
+    "app.modules.ai_gateway.models",
+    "app.modules.audit.repository",
+    "app.modules.audit.models",
+    "app.modules.admin.repository",
+    "app.modules.admin.models",
+    "app.modules.reporting.repository",
+    "app.modules.reporting.models",
+]
+
+[[tool.importlinter.contracts]]
+name = "Cross-module: cases must not import other modules' repository or models"
+type = "forbidden"
+source_modules = ["app.modules.cases"]
+forbidden_modules = [
+    "app.modules.identity.repository",
+    "app.modules.identity.models",
+    "app.modules.ingestion.repository",
+    "app.modules.ingestion.models",
+    "app.modules.detection.repository",
+    "app.modules.detection.models",
+    "app.modules.screening.repository",
+    "app.modules.screening.models",
+    "app.modules.sar.repository",
+    "app.modules.sar.models",
+    "app.modules.kyc.repository",
+    "app.modules.kyc.models",
+    "app.modules.ai_gateway.repository",
+    "app.modules.ai_gateway.models",
+    "app.modules.audit.repository",
+    "app.modules.audit.models",
+    "app.modules.admin.repository",
+    "app.modules.admin.models",
+    "app.modules.reporting.repository",
+    "app.modules.reporting.models",
+]
+
+[[tool.importlinter.contracts]]
+name = "Cross-module: sar must not import other modules' repository or models"
+type = "forbidden"
+source_modules = ["app.modules.sar"]
+forbidden_modules = [
+    "app.modules.identity.repository",
+    "app.modules.identity.models",
+    "app.modules.ingestion.repository",
+    "app.modules.ingestion.models",
+    "app.modules.detection.repository",
+    "app.modules.detection.models",
+    "app.modules.screening.repository",
+    "app.modules.screening.models",
+    "app.modules.cases.repository",
+    "app.modules.cases.models",
+    "app.modules.kyc.repository",
+    "app.modules.kyc.models",
+    "app.modules.ai_gateway.repository",
+    "app.modules.ai_gateway.models",
+    "app.modules.audit.repository",
+    "app.modules.audit.models",
+    "app.modules.admin.repository",
+    "app.modules.admin.models",
+    "app.modules.reporting.repository",
+    "app.modules.reporting.models",
+]
+
+[[tool.importlinter.contracts]]
+name = "Cross-module: kyc must not import other modules' repository or models"
+type = "forbidden"
+source_modules = ["app.modules.kyc"]
+forbidden_modules = [
+    "app.modules.identity.repository",
+    "app.modules.identity.models",
+    "app.modules.ingestion.repository",
+    "app.modules.ingestion.models",
+    "app.modules.detection.repository",
+    "app.modules.detection.models",
+    "app.modules.screening.repository",
+    "app.modules.screening.models",
+    "app.modules.cases.repository",
+    "app.modules.cases.models",
+    "app.modules.sar.repository",
+    "app.modules.sar.models",
+    "app.modules.ai_gateway.repository",
+    "app.modules.ai_gateway.models",
+    "app.modules.audit.repository",
+    "app.modules.audit.models",
+    "app.modules.admin.repository",
+    "app.modules.admin.models",
+    "app.modules.reporting.repository",
+    "app.modules.reporting.models",
+]
+
+[[tool.importlinter.contracts]]
+name = "Cross-module: ai_gateway must not import other modules' repository or models"
+type = "forbidden"
+source_modules = ["app.modules.ai_gateway"]
+forbidden_modules = [
+    "app.modules.identity.repository",
+    "app.modules.identity.models",
+    "app.modules.ingestion.repository",
+    "app.modules.ingestion.models",
+    "app.modules.detection.repository",
+    "app.modules.detection.models",
+    "app.modules.screening.repository",
+    "app.modules.screening.models",
+    "app.modules.cases.repository",
+    "app.modules.cases.models",
+    "app.modules.sar.repository",
+    "app.modules.sar.models",
+    "app.modules.kyc.repository",
+    "app.modules.kyc.models",
+    "app.modules.audit.repository",
+    "app.modules.audit.models",
+    "app.modules.admin.repository",
+    "app.modules.admin.models",
+    "app.modules.reporting.repository",
+    "app.modules.reporting.models",
+]
+
+[[tool.importlinter.contracts]]
+name = "Cross-module: audit must not import other modules' repository or models"
+type = "forbidden"
+source_modules = ["app.modules.audit"]
+forbidden_modules = [
+    "app.modules.identity.repository",
+    "app.modules.identity.models",
+    "app.modules.ingestion.repository",
+    "app.modules.ingestion.models",
+    "app.modules.detection.repository",
+    "app.modules.detection.models",
+    "app.modules.screening.repository",
+    "app.modules.screening.models",
+    "app.modules.cases.repository",
+    "app.modules.cases.models",
+    "app.modules.sar.repository",
+    "app.modules.sar.models",
+    "app.modules.kyc.repository",
+    "app.modules.kyc.models",
+    "app.modules.ai_gateway.repository",
+    "app.modules.ai_gateway.models",
+    "app.modules.admin.repository",
+    "app.modules.admin.models",
+    "app.modules.reporting.repository",
+    "app.modules.reporting.models",
+]
+
+[[tool.importlinter.contracts]]
+name = "Cross-module: admin must not import other modules' repository or models"
+type = "forbidden"
+source_modules = ["app.modules.admin"]
+forbidden_modules = [
+    "app.modules.identity.repository",
+    "app.modules.identity.models",
+    "app.modules.ingestion.repository",
+    "app.modules.ingestion.models",
+    "app.modules.detection.repository",
+    "app.modules.detection.models",
+    "app.modules.screening.repository",
+    "app.modules.screening.models",
+    "app.modules.cases.repository",
+    "app.modules.cases.models",
+    "app.modules.sar.repository",
+    "app.modules.sar.models",
+    "app.modules.kyc.repository",
+    "app.modules.kyc.models",
+    "app.modules.ai_gateway.repository",
+    "app.modules.ai_gateway.models",
+    "app.modules.audit.repository",
+    "app.modules.audit.models",
+    "app.modules.reporting.repository",
+    "app.modules.reporting.models",
+]
+
+[[tool.importlinter.contracts]]
+name = "Cross-module: reporting must not import other modules' repository or models"
+type = "forbidden"
+source_modules = ["app.modules.reporting"]
+forbidden_modules = [
+    "app.modules.identity.repository",
+    "app.modules.identity.models",
+    "app.modules.ingestion.repository",
+    "app.modules.ingestion.models",
+    "app.modules.detection.repository",
+    "app.modules.detection.models",
+    "app.modules.screening.repository",
+    "app.modules.screening.models",
+    "app.modules.cases.repository",
+    "app.modules.cases.models",
+    "app.modules.sar.repository",
+    "app.modules.sar.models",
+    "app.modules.kyc.repository",
+    "app.modules.kyc.models",
+    "app.modules.ai_gateway.repository",
+    "app.modules.ai_gateway.models",
+    "app.modules.audit.repository",
+    "app.modules.audit.models",
+    "app.modules.admin.repository",
+    "app.modules.admin.models",
+]
