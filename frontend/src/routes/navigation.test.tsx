@@ -5,9 +5,9 @@ import { stubSession } from '../test/mockApi';
 
 // Expected navigation per role, from TECH_SPEC 8.1 and PRD section 3.
 const EXPECTED: Array<[string[], string[]]> = [
-  [['Analyst'], ['Alerts', 'Screening', 'KYC']],
-  [['Senior Investigator'], ['Alerts', 'Screening', 'KYC']],
-  [['Compliance Officer'], ['Alerts', 'Screening', 'KYC']],
+  [['Analyst'], ['Alerts', 'SAR drafts', 'Screening', 'KYC']],
+  [['Senior Investigator'], ['Alerts', 'SAR drafts', 'Screening', 'KYC']],
+  [['Compliance Officer'], ['Alerts', 'SAR drafts', 'Screening', 'KYC']],
   [['Admin'], ['Admin']],
   [['Auditor'], ['Audit']],
   [['Platform Operator'], ['Platform']],
@@ -35,6 +35,6 @@ describe('side navigation shows only the items the role may see', () => {
     stubSession({ kind: 'signedIn', roles: ['Compliance Officer'] });
     renderApp('/alerts');
 
-    expect(await screen.findByText('Signed in as: Compliance Officer')).toBeInTheDocument();
+    expect(await screen.findByText(/Signed in as: Test User \(Compliance Officer\)/)).toBeInTheDocument();
   });
 });

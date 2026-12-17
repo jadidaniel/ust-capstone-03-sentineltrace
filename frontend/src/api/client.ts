@@ -1,36 +1,51 @@
 // Hand-written API client. HAND-WRITTEN: the typed client will be generated
 // from the backend OpenAPI document once it has stable schemas (TECH_SPEC 3).
 //
-// Session model (ARCHITECTURE 7.1, ADR-002): the browser holds only the
-// HttpOnly session cookie, which JavaScript cannot read. Every call sends
-// credentials, and no token is written to localStorage, sessionStorage or
-// document.cookie.
+// Demo session model: POST /auth/login (the existing FastAPI route) returns a
+// bearer token. The token is kept in module memory only: not in localStorage,
+// sessionStorage, a cookie or the URL. A page reload therefore ends the session
+// and the user signs in again. Every call sends it as an Authorization header.
 //
-// CSRF choice: the token is returned by GET /api/v1/auth/session and kept in
-// module memory only (not in storage, not in a meta tag). It is sent as the
-// X-CSRF-Token header on POST, PUT, PATCH and DELETE. A meta tag would need the
-// BFF to inject it into the HTML shell, which the Vite dev server does not do.
+// This is a demo wiring, not the target design. ADR-002 and PRD FR-SEC-01 call
+// for a BFF with an HttpOnly session cookie; that is still to be built.
 
 export const API_BASE = '/api/v1';
-export const CSRF_HEADER = 'X-CSRF-Token';
 
-const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+let accessToken: string | null = null;
 
-let csrfToken: string | null = null;
-
-export function setCsrfToken(token: string | null): void {
-  csrfToken = token;
+export function setAccessToken(token: string | null): void {
+  accessToken = token;
 }
 
-/** HTTP status 0 means the request never got a response (network error or unusable body). */
+export function hasAccessToken(): boolean {
+  return accessToken !== null;
+}
+
+/**
+ * HTTP status 0 means the request never got a response (network error or unusable body).
+ * `detail` is the API's own sanitised reason (for example, which guardrail blocked an edit).
+ * The API never echoes a field value in it; it is shown as text, never as HTML.
+ */
 export class ApiError extends Error {
   readonly status: number;
+  readonly detail: string | undefined;
 
-  constructor(status: number) {
+  constructor(status: number, detail?: string) {
     // The message names the status only, never a field value (NFR-07).
     super(`Request failed with status ${status}`);
     this.name = 'ApiError';
     this.status = status;
+    this.detail = detail;
+  }
+}
+
+async function errorDetail(response: Response): Promise<string | undefined> {
+  try {
+    const body: unknown = await response.json();
+    const detail = (body as { detail?: unknown } | null)?.detail;
+    return typeof detail === 'string' ? detail : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -38,24 +53,23 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   const method = (init.method ?? 'GET').toUpperCase();
   const headers = new Headers(init.headers);
   headers.set('Accept', 'application/json');
-  if (STATE_CHANGING_METHODS.has(method) && csrfToken !== null) {
-    headers.set(CSRF_HEADER, csrfToken);
+  if (accessToken !== null) {
+    headers.set('Authorization', `Bearer ${accessToken}`);
+  }
+  if (accessToken === null && path !== '/auth/login') {
+    // Nothing to send: treat it as signed out without a network call.
+    throw new ApiError(401);
   }
 
   let response: Response;
   try {
-    response = await fetch(`${API_BASE}${path}`, {
-      ...init,
-      method,
-      headers,
-      credentials: 'include',
-    });
+    response = await fetch(`${API_BASE}${path}`, { ...init, method, headers });
   } catch {
     throw new ApiError(0);
   }
 
   if (!response.ok) {
-    throw new ApiError(response.status);
+    throw new ApiError(response.status, await errorDetail(response));
   }
   if (response.status === 204) {
     return undefined as T;

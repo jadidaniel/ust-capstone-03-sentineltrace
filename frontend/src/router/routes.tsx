@@ -1,11 +1,16 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { createRootRouteWithContext, createRoute, Outlet, redirect } from '@tanstack/react-router';
-import { ApiError } from '../api/client';
 import { sessionQueryOptions } from '../api/session';
 import { AppShell } from '../components/AppShell';
 import { PlaceholderPage } from '../components/PlaceholderPage';
 import { SkipLink } from '../components/SkipLink';
 import { LoginPage } from '../pages/LoginPage';
+import { CasesPage } from '../pages/CasesPage';
+import { CaseWorkspacePage } from '../pages/CaseWorkspacePage';
+import { FindingsPage } from '../pages/FindingsPage';
+import { KycCasePage } from '../pages/KycCasePage';
+import { KycListPage } from '../pages/KycListPage';
+import { ScreeningPage } from '../pages/ScreeningPage';
 import { SCREENS } from '../routes/screens';
 
 export interface RouterContext {
@@ -30,30 +35,23 @@ const indexRoute = createRoute({
   },
 });
 
-// Sign-in page. The reason search parameter tells the user why they landed here.
+// Sign-in page.
 export const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/login',
-  validateSearch: (search: Record<string, unknown>): { reason?: 'unavailable' } =>
-    search.reason === 'unavailable' ? { reason: 'unavailable' } : {},
   component: LoginPage,
 });
 
-// Pathless layout for every signed-in screen. The session is checked before
-// any child loads. A 401 goes to /login. Any other failure (404 from a backend
-// that has no session route yet, or a network error) also goes to /login, with
-// a message, so the app never crashes.
+// Pathless layout for every signed-in screen. Without a session in memory
+// (signed out, or the page was reloaded), the user goes to /login.
 const shellRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: 'shell',
   beforeLoad: async ({ context }) => {
     try {
       await context.queryClient.fetchQuery(sessionQueryOptions);
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
-        throw redirect({ to: '/login' });
-      }
-      throw redirect({ to: '/login', search: { reason: 'unavailable' } });
+    } catch {
+      throw redirect({ to: '/login' });
     }
   },
   component: AppShell,
@@ -62,12 +60,17 @@ const shellRoute = createRoute({
 const alertsRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: '/alerts',
-  component: () => <PlaceholderPage screen={SCREENS.alerts} />,
+  component: FindingsPage,
+});
+const casesRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: '/cases',
+  component: CasesPage,
 });
 const caseRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: '/cases/$caseId',
-  component: () => <PlaceholderPage screen={SCREENS.case} />,
+  component: CaseWorkspacePage,
 });
 const sarDraftRoute = createRoute({
   getParentRoute: () => shellRoute,
@@ -77,17 +80,17 @@ const sarDraftRoute = createRoute({
 const screeningRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: '/screening',
-  component: () => <PlaceholderPage screen={SCREENS.screening} />,
+  component: ScreeningPage,
 });
 const kycRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: '/kyc',
-  component: () => <PlaceholderPage screen={SCREENS.kyc} />,
+  component: KycListPage,
 });
 const kycCaseRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: '/kyc/$kycId',
-  component: () => <PlaceholderPage screen={SCREENS.kycCase} />,
+  component: KycCasePage,
 });
 const auditRoute = createRoute({
   getParentRoute: () => shellRoute,
@@ -110,6 +113,7 @@ export const routeTree = rootRoute.addChildren([
   loginRoute,
   shellRoute.addChildren([
     alertsRoute,
+    casesRoute,
     caseRoute,
     sarDraftRoute,
     screeningRoute,

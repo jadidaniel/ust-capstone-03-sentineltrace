@@ -1,32 +1,60 @@
 import { vi } from 'vitest';
+import { setAccessToken } from '../api/client';
+import { setSession, type Session } from '../api/session';
 
-export type SessionScenario =
-  | { kind: 'signedIn'; roles: string[] }
-  | { kind: 'unauthorised' }
-  | { kind: 'notFound' }
-  | { kind: 'network' };
+export type SessionScenario = { kind: 'signedIn'; roles: string[] } | { kind: 'signedOut' };
 
-// Offline fetch double. Every test stubs fetch, so the test run makes no network calls.
+const TEST_TOKEN = 'test-token';
+const TEST_USER: Omit<Session, 'roles'> = { userId: 'test-user', displayName: 'Test User' };
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+/** Puts a session in memory (as a successful sign-in would) or clears it. No network call. */
 export function stubSession(scenario: SessionScenario) {
-  const fetchMock = vi.fn(async (input: string | URL | Request) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (!url.endsWith('/api/v1/auth/session')) {
-      return new Response(JSON.stringify({ detail: 'unexpected call in test' }), { status: 500 });
+  const fetchMock = vi.fn(async () => json({ detail: 'unexpected call in test' }, 500));
+  vi.stubGlobal('fetch', fetchMock);
+  setAccessToken(scenario.kind === 'signedIn' ? TEST_TOKEN : null);
+  setSession(scenario.kind === 'signedIn' ? { ...TEST_USER, roles: scenario.roles } : null);
+  return fetchMock;
+}
+
+export interface ApiCall {
+  method: string;
+  path: string;
+  body: unknown;
+  authorization: string | null;
+}
+
+// A route answer is either a JSON body (200) or [status, body].
+export type RouteAnswer = unknown | [number, unknown];
+
+// Offline API double for the screens. Keys are "METHOD /path" (path without the
+// /api/v1 prefix). Unknown calls get a 404 and are recorded, so a test can
+// assert that a button did NOT call the API.
+export function stubApi(roles: string[], routes: Record<string, RouteAnswer>) {
+  const calls: ApiCall[] = [];
+  const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const path = raw.replace(/^.*\/api\/v1/, '').replace(/\?.*$/, '');
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+    const authorization = new Headers(init?.headers).get('Authorization');
+    calls.push({ method, path, body, authorization });
+
+    const key = `${method} ${path}`;
+    if (!(key in routes)) {
+      return json({ detail: 'not found in test double' }, 404);
     }
-    switch (scenario.kind) {
-      case 'signedIn':
-        return new Response(JSON.stringify({ roles: scenario.roles, csrfToken: 'csrf-test-value' }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      case 'unauthorised':
-        return new Response(JSON.stringify({ title: 'Unauthorized', status: 401 }), { status: 401 });
-      case 'notFound':
-        return new Response('Not Found', { status: 404 });
-      case 'network':
-        throw new TypeError('Failed to fetch');
+    const answer = routes[key];
+    if (Array.isArray(answer) && answer.length === 2 && typeof answer[0] === 'number') {
+      return json(answer[1], answer[0]);
     }
+    return json(answer);
   });
   vi.stubGlobal('fetch', fetchMock);
-  return fetchMock;
+  setAccessToken(TEST_TOKEN);
+  setSession({ ...TEST_USER, roles });
+  return { fetchMock, calls };
 }

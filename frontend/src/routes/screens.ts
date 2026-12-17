@@ -11,6 +11,7 @@ export interface ScreenSpec {
 export const SCREENS = {
   login: { title: 'Sign in', allowedRoles: 'all' },
   alerts: { title: 'Alerts', allowedRoles: ANALYST_PLUS, navLabel: 'Alerts' },
+  cases: { title: 'SAR drafts', allowedRoles: ANALYST_PLUS, navLabel: 'SAR drafts' },
   case: { title: 'Case workspace', allowedRoles: ANALYST_PLUS },
   sarDraft: { title: 'SAR editor', allowedRoles: ANALYST_PLUS },
   screening: { title: 'Screening', allowedRoles: ANALYST_PLUS, navLabel: 'Screening' },

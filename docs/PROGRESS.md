@@ -3,6 +3,14 @@
 Read this first in a new session, then `docs/PRD.md` (requirements) and `CLAUDE.md` (rules).
 Last updated: 2026-12-14 (release-gate pass: masking capture suite and eval gate done, uncommitted; offline suite 858 passed, 2 xfailed). Update the "Status", "Next steps" and "State of the repo" sections whenever you finish a step.
 
+## React screens in `frontend/` (2026-12-17, uncommitted)
+- **Built on the React + TypeScript shell:** Alerts (findings, filters, masked transactions, draft a SAR for one selected account), Screening, SAR drafts list, Case workspace (narrative, evidence, officer edit, approve, reject, record as filed, export, erase, audit trail, review record), KYC list and KYC record (officer clear or escalate with reason and confirmation). Ported from the Streamlit tabs in `ui/streamlit_app.py`.
+- **Shared:** `src/api/types.ts` and `src/api/endpoints.ts` (hand-written, against `app/api.py`), `src/lib/format.ts`, `src/features/findings.ts`, `src/components/Notice.tsx`. `ApiError` now carries the API's own `detail` (the guardrail reason for a refused edit); its message still names the status only.
+- **Tests:** 46 passing (`npx vitest run`); `npx tsc --noEmit`, `npx eslint . --max-warnings=0` and `npx vite build` pass. Screens are tested against a stubbed API (`src/test/mockApi.ts`), not a running backend.
+- **Not done:** KYC new-customer screening form (with photo upload), draft-failure panel, the SAR editor placeholder route, Audit, Admin and Platform screens.
+- **Demo sign-in (wired, not the target design):** the React app signs in with the existing `POST /auth/login`, keeps the bearer token in module memory only (a reload ends the session), and sends it as `Authorization: Bearer`. The Vite dev server proxies `/api/v1` to the API and strips the prefix. Checked live with the API running: login and the five read routes return 200 through the proxy, and a wrong password returns 401. Read routes only; no case was drafted, so no model call was made.
+- **Still open (ADR-002, FR-SEC-01):** the target is a BFF with an HttpOnly session cookie and CSRF protection. Build it before any real use; the bearer token in memory is a demo compromise. Roles are demo-only: the API gives `officer` or `analyst` only, so the Admin, Auditor and Platform screens cannot be reached.
+
 ## Production revamp planning (2026-12-16, docs only)
 - The production plan is in `docs/production/` (start with its `README.md`): `PRD_v2.md` (MVP-0 to MVP-3, FR-ING/DET/SCR/CASE/SAR/KYC/AI/SEC/AUD/RPT/ADM, NFRs, traceability to FR-01 to FR-14 and P01 to P24), `ARCHITECTURE.md` (C4 diagrams, modules, sequences, security, platform-neutral service map), `TECH_SPEC.md`, `TEST_STRATEGY.md`, `DEPLOYMENT.md`, `ROADMAP.md`, and six ADRs in `docs/production/adr/`.
 - **Open decision:** the deployment platform (ADR-005) is not chosen; decide before MVP-1 staging. Other open items are in `PRD_v2.md` section 12.

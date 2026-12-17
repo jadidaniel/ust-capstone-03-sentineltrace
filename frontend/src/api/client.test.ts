@@ -1,45 +1,49 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, apiRequest, CSRF_HEADER, setCsrfToken } from './client';
-import { fetchSession } from './session';
+import { ApiError, apiRequest, setAccessToken } from './client';
 
-describe('API client', () => {
+describe('API client (demo bearer token)', () => {
   afterEach(() => {
-    setCsrfToken(null);
+    setAccessToken(null);
     vi.unstubAllGlobals();
   });
 
-  it('sends credentials on every call and no CSRF header on reads', async () => {
+  it('sends the token as a bearer header and no cookie or CSRF header', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    setAccessToken('token-abc');
+
+    await apiRequest('/findings');
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('/api/v1/findings');
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer token-abc');
+    expect(init.credentials).toBeUndefined();
+  });
+
+  it('makes no network call when signed out, and fails with 401', async () => {
     const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await apiRequest('/auth/session');
-
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe('/api/v1/auth/session');
-    expect(init.credentials).toBe('include');
-    expect(new Headers(init.headers).has(CSRF_HEADER)).toBe(false);
+    await expect(apiRequest('/findings')).rejects.toMatchObject({ status: 401 });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('adds the CSRF header on state-changing requests using the token from the session call', async () => {
+  it('keeps the API detail on the error but not in its message', async () => {
+    setAccessToken('token-abc');
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => new Response(JSON.stringify({ roles: ['Analyst'], csrfToken: 'abc' }), { status: 200 })),
+      vi.fn(async () => new Response(JSON.stringify({ detail: 'citation check failed' }), { status: 400 })),
     );
-    await fetchSession();
 
-    const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
-    vi.stubGlobal('fetch', fetchMock);
-    await apiRequest('/cases/1/comments', { method: 'POST' });
-
-    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(new Headers(init.headers).get(CSRF_HEADER)).toBe('abc');
+    const error = await apiRequest('/cases/1/edit').catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ status: 400, detail: 'citation check failed' });
+    expect((error as Error).message).toBe('Request failed with status 400');
   });
 
-  it('maps HTTP errors and network failures to ApiError carrying the status only', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('x', { status: 403 })));
-    await expect(apiRequest('/admin')).rejects.toMatchObject({ status: 403 });
-
+  it('maps network failures to status 0', async () => {
+    setAccessToken('token-abc');
     vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('offline'))));
-    await expect(apiRequest('/admin')).rejects.toBeInstanceOf(ApiError);
+    await expect(apiRequest('/findings')).rejects.toMatchObject({ status: 0 });
   });
 });
