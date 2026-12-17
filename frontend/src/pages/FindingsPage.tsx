@@ -49,9 +49,10 @@ export function FindingsPage() {
 
   const createCase = useMutation({
     mutationFn: (accountId: string) => api.createCase(accountId),
-    onSuccess: (record) => {
-      void queryClient.invalidateQueries({ queryKey: ['cases'] });
-      void navigate({ to: '/cases/$caseId', params: { caseId: record.case_id } });
+    onSuccess: async (record) => {
+      // Wait for the case list to refetch, so the workspace never renders "Case not found" for a new case.
+      await queryClient.invalidateQueries({ queryKey: ['cases'] });
+      await navigate({ to: '/cases/$caseId', params: { caseId: record.case_id } });
     },
   });
 

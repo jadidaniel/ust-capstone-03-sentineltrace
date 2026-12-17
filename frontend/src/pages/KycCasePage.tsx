@@ -62,7 +62,7 @@ export function KycCasePage() {
         Onboarding record {record.id}
       </Typography>
       <Typography color="text.secondary" sx={{ mt: 0.5 }}>
-        Customer details are masked. No ID numbers are collected or shown.
+        No ID numbers are collected or shown. The record view shows the customer's name as entered at intake.
       </Typography>
 
       <Box sx={{ display: 'grid', gap: 3, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, mt: 3 }}>

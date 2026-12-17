@@ -29,6 +29,7 @@ This folder plans the move of the capstone prototype to a production application
 | [004](adr/004-job-queue.md) | Job queue: Celery on Redis with a Postgres outbox | Proposed (default) |
 | [005](adr/005-deployment-platform.md) | Deployment platform | **Open** (decide before MVP-1 staging) |
 | [006](adr/006-identity-document-attestation.md) | Identity documents verified by vendor attestation; no ID numbers stored | Accepted |
+| [007](adr/007-guidance-retrieval.md) | Guidance retrieval (RAG): local open-source embeddings, pgvector, public corpus only | Proposed |
 
 ## Relationship to the capstone
 

@@ -1,6 +1,6 @@
 # SentinelTrace Production PRD v2.0
 
-Version 2.0 · 2026-12-16 · Status: draft for review · Successor for production scope to `docs/PRD.md` v1.1 (which stays as the capstone record).
+Version 2.1 · 2026-12-17 (adds guidance retrieval, FR-RAG) · Status: draft for review · Successor for production scope to `docs/PRD.md` v1.1 (which stays as the capstone record).
 
 Written for: product owner, compliance reviewers and engineering leads.
 
@@ -66,7 +66,7 @@ Each MVP is shippable on its own and has exit criteria. The order is MVP-0, then
 
 **Users:** Analyst, Senior Investigator, Compliance Officer, Auditor, Admin.
 
-**Included:** batch and REST ingestion; the typology rules engine as versioned configuration; the alert queue and case workflow with assignment, SLA timers and four-eyes; sanctions and PEP screening against versioned lists with dispositions; asynchronous 5Ws SAR drafting with grounding; officer edit versions; approval; PDF and JSON export; the tamper-evident audit chain and auditor search; retention policies and legal hold.
+**Included:** batch and REST ingestion; the typology rules engine as versioned configuration; the alert queue and case workflow with assignment, SLA timers and four-eyes; sanctions and PEP screening against versioned lists with dispositions; asynchronous 5Ws SAR drafting with grounding; guidance retrieval (RAG) over a public regulatory corpus, with a retrieval-only guidance panel (FR-RAG-01 to FR-RAG-09); officer edit versions; approval; PDF and JSON export; the tamper-evident audit chain and auditor search; retention policies and legal hold.
 
 **Exit criteria:**
 - The five seeded accounts run end to end. ACC-9042 yields the structuring finding (4 deposits of $9,800 in 4 days).
@@ -75,6 +75,8 @@ Each MVP is shippable on its own and has exit criteria. The order is MVP-0, then
 - 0 raw card, IBAN, Aadhaar or SSN values in captured prompts.
 - A forced provider failure returns a labelled answer from the fallback.
 - No filing without a listed approver who is not the author.
+- With retrieval on, 0 fabricated transaction IDs, amounts or timestamps across the groundedness golden set, including a set where the corpus is seeded with fabricated values.
+- Retrieval golden set meets the agreed recall@k, and no embedding call leaves the cluster (egress test).
 
 ### MVP-2: KYC onboarding and periodic review
 
@@ -225,6 +227,23 @@ Status column is blank for this draft (the production build has not started). **
 | FR-ADM-04 | Create Jira or ServiceNow tickets from cases (one-way) | Ticket references the case ID, not narrative text | 3 | new |
 | FR-ADM-05 | Feature flags for staged rollout by tenant and role | Flag change audited | 0 | new |
 
+### 5.11 Guidance retrieval, RAG (FR-RAG)
+
+Retrieval supplies wording and regulatory context only. Facts about transactions come from the ledger and the rules engine, never from retrieval.
+
+| ID | Requirement | Acceptance check | MVP | Origin |
+| --- | --- | --- | --- | --- |
+| FR-RAG-01 | The corpus holds only public regulatory guidance, typology definitions and the internal SAR style guide (classes C0 and C1). Each document has an ID, version, source, licence and SHA-256 digest | A document without source or licence is refused; a changed file creates a new version | 1 | new |
+| FR-RAG-02 | Embeddings come from a local open-source sentence-transformers model, pinned by name, revision and digest. No embedding call leaves the cluster | Egress test shows no outbound call while embedding; unpinned model refused at startup | 1 | new |
+| FR-RAG-03 | Chunks and vectors are stored in PostgreSQL with pgvector (ADR-003). No separate vector database | Schema test; restore drill covers the index | 1 | new |
+| FR-RAG-04 | Retrieval runs inside the AI gateway. Retrieved text is treated as untrusted data: P09 (ACL and tenant) and P10 (spotlighting) apply to every chunk. Top-k and a similarity floor are configuration. Below the floor, no context is added and the draft says so | Guardrail tests on retrieved chunks; floor test | 1 | P09, P10 |
+| FR-RAG-05 | Retrieved text is never a source of transaction IDs, amounts or timestamps. P20 groundedness is unchanged | Golden set with fabricated values seeded in the corpus: the draft is still refused; 0 fabricated across the set | 1 | FR-05 |
+| FR-RAG-06 | The retrieval query is built from the typology and finding type, not from customer or account data | Capture suite shows no account token, name or amount in any query | 1 | FR-04 |
+| FR-RAG-07 | Each draft stores the document IDs, versions and passage IDs it was shown. The officer sees them, and the JSON export includes them | Draft record and export contract test | 1 | new |
+| FR-RAG-08 | Retrieval golden set (typology to expected passages) with recall@k reported; a with-and-without comparison on the seeded accounts shows no drop in groundedness | Evaluation report attached to the release record | 1 | new |
+| FR-RAG-09 | A retrieval-only guidance panel on the case shows relevant passages with citations. It generates no text | Panel shows source and version; no model call is made (test) | 1 | new |
+| FR-RAG-10 | Indexing prior SAR narratives or case notes (class C3) is not allowed before MVP-3. It needs masking before embedding, tenant row-level security, retention, and erasure that reaches the embeddings | Design review before any C3 indexing; erase test removes vectors | 3 | FR-SAR-09, FR-KYC-08 |
+
 ## 6. Non-functional requirements
 
 Targets marked "proposed" are engineering proposals to confirm with the bank's operations and compliance teams before the MVP-1 exit.
@@ -250,7 +269,7 @@ Targets marked "proposed" are engineering proposals to confirm with the bank's o
 
 | Class | Examples | Storage rule |
 | --- | --- | --- |
-| C0 Public or synthetic | Demo data, documentation | Anywhere |
+| C0 Public or synthetic | Demo data, documentation, public regulatory guidance corpus and its embeddings | Anywhere |
 | C1 Internal | Rule definitions, thresholds, list metadata | Encrypted at rest; no restriction on logs |
 | C2 Confidential | Tokenized account references, transaction amounts and times, alerts, findings | Encrypted; tenant-scoped; never in logs |
 | C3 Restricted | Customer name, address, masked mobile, SAR narratives, screening hits, KYC attestations, audit trail | Encrypted; field-level access checks; excluded from logs and prompts unless masked; erasable |
@@ -262,6 +281,7 @@ Targets marked "proposed" are engineering proposals to confirm with the bank's o
 | Direction | System | Mechanism | MVP |
 | --- | --- | --- | --- |
 | In | Transaction monitoring or core banking | Batch file (CSV or Parquet) via object store drop; REST event push | 1 |
+| In | Public guidance corpus | Files loaded by an admin job with source, licence and digest; embedded locally | 1 |
 | In | Sanctions and PEP lists | Vendor feed or uploaded file with checksum; a licensed provider is an open decision | 1 |
 | In | KYC document vendor | Signed webhook carrying attestation only | 2 |
 | In | Identity provider | OIDC (authorization code with PKCE) | 0 |
@@ -290,6 +310,9 @@ These are engineering interpretations, not legal advice. Compliance must confirm
 - Automatic SAR filing or transmission to any regulator.
 - Automatic account freezes or any action on a customer account.
 - Storing or matching government ID numbers.
+- Retrieving ledger facts (transactions, amounts, timestamps) by embedding similarity.
+- Free-form question answering over the corpus (a later option, after FR-RAG-08 results).
+- Indexing C3 data (prior SARs, case notes, adverse media) before MVP-3 (FR-RAG-10).
 - Real-time card authorisation decisions (this is an after-the-fact investigation product).
 - A customer-facing portal.
 - Multi-region active-active (DR is active-passive at MVP-3; see `DEPLOYMENT.md`).
@@ -306,6 +329,9 @@ These are engineering interpretations, not legal advice. Compliance must confirm
 | Retention periods per jurisdiction | Open; needs Compliance |
 | Face-match threshold calibration data | Open; needs a licensed dataset |
 | ZDR header name for the model provider | Open; confirm with provider |
+| Embedding model (proposed `BAAI/bge-small-en-v1.5`, MIT; alternative `all-MiniLM-L6-v2`, Apache 2.0) | Open; confirm licence, and fetch weights by hand like the other models; new ADR |
+| Guidance corpus content and owner; recall@k target | Open; needs Compliance |
+| Reranker and chunking strategy | Open; decide from the FR-RAG-08 evaluation |
 
 ## 13. Traceability to the capstone
 
