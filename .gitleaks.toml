@@ -1,0 +1,9 @@
+# gitleaks configuration used by the G1 and G2 secrets scan (.github/workflows/gates.yml).
+# The default rule set applies in full. There is no allowlist: the repository has no separate
+# synthetic fixtures path, and the synthetic data under data/ must stay clean under the default rules.
+# Add a path allowlist here only for a named fixtures directory, and say why in the commit message.
+
+title = "SentinelTrace gitleaks config"
+
+[extend]
+useDefault = true
