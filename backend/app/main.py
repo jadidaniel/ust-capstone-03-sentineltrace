@@ -24,6 +24,7 @@ from app.core.security_headers import SecurityHeadersMiddleware
 from app.core.settings import Settings
 from app.core.telemetry import Telemetry, activate_telemetry, configure_telemetry
 from app.modules.kyc.api import router as kyc_router
+from app.modules.sar.api import include_sar
 
 API_PREFIX: Final[str] = "/api/v1"
 
@@ -84,5 +85,6 @@ def create_app(settings: Settings | None = None, *, telemetry: Telemetry | None 
         )
 
     app.include_router(kyc_router, prefix=f"{API_PREFIX}/kyc")
+    include_sar(app, API_PREFIX)
 
     return app

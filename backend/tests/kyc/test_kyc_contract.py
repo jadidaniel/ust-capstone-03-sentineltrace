@@ -127,7 +127,7 @@ def test_migration_0002_adds_and_removes_only_the_kyc_tables() -> None:
         command.upgrade(alembic_config(connection), "0001")
     before = set(inspect(engine).get_table_names())
     with engine.begin() as connection:
-        command.upgrade(alembic_config(connection), "head")
+        command.upgrade(alembic_config(connection), "0002_kyc")
     after = set(inspect(engine).get_table_names())
     with engine.begin() as connection:
         command.downgrade(alembic_config(connection), "0001")

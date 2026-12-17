@@ -1,4 +1,4 @@
-"""Revision 0001 on SQLite: upgrade, downgrade, re-upgrade, and agreement with the ORM models."""
+"""Revisions 0001 and sar_0002 on SQLite: up, down, re-up, and agreement with the ORM."""
 
 from typing import Any
 
@@ -31,6 +31,9 @@ EXPECTED_TABLES = {
     "approval",
     "filing_record",
     "audit_event",
+    # sar_0002: drafting jobs and draft provenance (MVP-1 SAR drafting).
+    "sar_draft_meta",
+    "sar_job",
 }
 EXPECTED_TABLES |= {"kyc_application", "kyc_attestation", "kyc_risk_rating", "kyc_decision"}
 
