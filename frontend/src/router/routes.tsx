@@ -10,6 +10,7 @@ import { CaseWorkspacePage } from '../pages/CaseWorkspacePage';
 import { FindingsPage } from '../pages/FindingsPage';
 import { KycCasePage } from '../pages/KycCasePage';
 import { KycListPage } from '../pages/KycListPage';
+import { KycNewPage } from '../pages/KycNewPage';
 import { ScreeningPage } from '../pages/ScreeningPage';
 import { SCREENS } from '../routes/screens';
 
@@ -87,6 +88,11 @@ const kycRoute = createRoute({
   path: '/kyc',
   component: KycListPage,
 });
+const kycNewRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: '/kyc/new',
+  component: KycNewPage,
+});
 const kycCaseRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: '/kyc/$kycId',
@@ -118,6 +124,7 @@ export const routeTree = rootRoute.addChildren([
     sarDraftRoute,
     screeningRoute,
     kycRoute,
+    kycNewRoute,
     kycCaseRoute,
     auditRoute,
     adminRoute,

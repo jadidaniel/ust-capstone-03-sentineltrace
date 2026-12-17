@@ -25,6 +25,13 @@ EXPECTED_EVENT_TYPES = {
     "access.denied",
     "sign_in",
     "admin.changed",
+    "kyc.application_created",
+    "kyc.attestation_recorded",
+    "kyc.decision_recorded",
+    "kyc.decision_approved",
+    "kyc.review_completed",
+    "kyc.legal_hold_changed",
+    "kyc.erased",
 }
 
 

@@ -29,23 +29,37 @@ export function hasAccessToken(): boolean {
 export class ApiError extends Error {
   readonly status: number;
   readonly detail: string | undefined;
+  /** Per-field problems from a 422 problem document: field name and a fixed rule sentence, never a value. */
+  readonly fieldErrors: readonly { field: string; reason: string }[];
 
-  constructor(status: number, detail?: string) {
+  constructor(status: number, detail?: string, fieldErrors: readonly { field: string; reason: string }[] = []) {
     // The message names the status only, never a field value (NFR-07).
     super(`Request failed with status ${status}`);
     this.name = 'ApiError';
     this.status = status;
     this.detail = detail;
+    this.fieldErrors = fieldErrors;
   }
 }
 
-async function errorDetail(response: Response): Promise<string | undefined> {
+function fieldErrorsOf(body: unknown): { field: string; reason: string }[] {
+  const errors = (body as { errors?: unknown } | null)?.errors;
+  if (!Array.isArray(errors)) return [];
+  return errors.flatMap((item: unknown) => {
+    const { field, reason } = (item ?? {}) as { field?: unknown; reason?: unknown };
+    return typeof field === 'string' && typeof reason === 'string' ? [{ field, reason }] : [];
+  });
+}
+
+async function errorBody(
+  response: Response,
+): Promise<{ detail: string | undefined; fieldErrors: { field: string; reason: string }[] }> {
   try {
     const body: unknown = await response.json();
     const detail = (body as { detail?: unknown } | null)?.detail;
-    return typeof detail === 'string' ? detail : undefined;
+    return { detail: typeof detail === 'string' ? detail : undefined, fieldErrors: fieldErrorsOf(body) };
   } catch {
-    return undefined;
+    return { detail: undefined, fieldErrors: [] };
   }
 }
 
@@ -69,7 +83,8 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   }
 
   if (!response.ok) {
-    throw new ApiError(response.status, await errorDetail(response));
+    const { detail, fieldErrors } = await errorBody(response);
+    throw new ApiError(response.status, detail, fieldErrors);
   }
   if (response.status === 204) {
     return undefined as T;

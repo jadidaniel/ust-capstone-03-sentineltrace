@@ -36,6 +36,12 @@ export function KycListPage() {
         Customers screened at onboarding. An alert is a lead for an officer; nothing is decided automatically.
       </Typography>
 
+      <Typography sx={{ mb: 2 }}>
+        <Link to="/kyc/new" style={{ color: tokens.accent, fontWeight: 600 }}>
+          Screen a new customer
+        </Link>
+      </Typography>
+
       <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', mb: 3 }}>
         <Paper variant="outlined" sx={{ p: 2 }}>
           <Typography variant="body2" color="text.secondary">

@@ -23,6 +23,7 @@ from app.core.json_logging import configure_json_logging
 from app.core.security_headers import SecurityHeadersMiddleware
 from app.core.settings import Settings
 from app.core.telemetry import Telemetry, activate_telemetry, configure_telemetry
+from app.modules.kyc.api import router as kyc_router
 
 API_PREFIX: Final[str] = "/api/v1"
 
@@ -81,5 +82,7 @@ def create_app(settings: Settings | None = None, *, telemetry: Telemetry | None 
             content={"status": "ok" if loaded else "unavailable"},
             status_code=200 if loaded else 503,
         )
+
+    app.include_router(kyc_router, prefix=f"{API_PREFIX}/kyc")
 
     return app

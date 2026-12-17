@@ -26,6 +26,13 @@ class AuditEventType(StrEnum):
     ACCESS_DENIED = "access.denied"
     SIGN_IN = "sign_in"
     ADMIN_CHANGED = "admin.changed"
+    KYC_APPLICATION_CREATED = "kyc.application_created"
+    KYC_ATTESTATION_RECORDED = "kyc.attestation_recorded"
+    KYC_DECISION_RECORDED = "kyc.decision_recorded"
+    KYC_DECISION_APPROVED = "kyc.decision_approved"
+    KYC_REVIEW_COMPLETED = "kyc.review_completed"
+    KYC_LEGAL_HOLD_CHANGED = "kyc.legal_hold_changed"
+    KYC_ERASED = "kyc.erased"
 
 
 class AuditRecorder(Protocol):

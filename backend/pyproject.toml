@@ -67,6 +67,9 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM", "S", "N", "RUF", "C4", "PT", "AN
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "ANN401"]
+# Ported from the capstone prototype with the logic intact; long comment lines and Any-typed
+# form values are kept as they were rather than rewritten.
+"app/modules/kyc/service/{matching,countries,validation,screening,image,photo}.py" = ["E501", "ANN401"]
 
 [tool.importlinter]
 root_packages = ["app"]

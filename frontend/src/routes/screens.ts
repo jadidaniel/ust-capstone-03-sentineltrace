@@ -16,6 +16,7 @@ export const SCREENS = {
   sarDraft: { title: 'SAR editor', allowedRoles: ANALYST_PLUS },
   screening: { title: 'Screening', allowedRoles: ANALYST_PLUS, navLabel: 'Screening' },
   kyc: { title: 'KYC', allowedRoles: ANALYST_PLUS, navLabel: 'KYC' },
+  kycNew: { title: 'New customer screening', allowedRoles: ANALYST_PLUS },
   kycCase: { title: 'KYC case', allowedRoles: ANALYST_PLUS },
   audit: { title: 'Audit', allowedRoles: ['Auditor'], navLabel: 'Audit' },
   admin: { title: 'Admin', allowedRoles: ['Admin'], navLabel: 'Admin' },

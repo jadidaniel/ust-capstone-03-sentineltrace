@@ -10,6 +10,7 @@ from sqlalchemy import Engine, inspect, text
 import app.modules.audit.models
 import app.modules.cases.models
 import app.modules.identity.models
+import app.modules.kyc.models
 import app.modules.sar.models  # noqa: F401
 from app.core.database import Base
 from tests.persistence.conftest import alembic_config, make_sqlite_memory_engine
@@ -31,6 +32,7 @@ EXPECTED_TABLES = {
     "filing_record",
     "audit_event",
 }
+EXPECTED_TABLES |= {"kyc_application", "kyc_attestation", "kyc_risk_rating", "kyc_decision"}
 
 
 def _tables(engine: Engine) -> set[str]:
