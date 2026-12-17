@@ -9,7 +9,7 @@ free-form keys.
 """
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from http import HTTPStatus
 from typing import Any, Final
 
@@ -71,11 +71,13 @@ def problem_response(
     slug: str,
     title: str,
     errors: Sequence[FieldError] = (),
+    headers: Mapping[str, str] | None = None,
 ) -> JSONResponse:
     return JSONResponse(
         content=build_problem(status=status, slug=slug, title=title, errors=errors),
         status_code=status,
         media_type=PROBLEM_MEDIA_TYPE,
+        headers=dict(headers) if headers else None,
     )
 
 
@@ -115,8 +117,11 @@ def register_problem_handlers(app: FastAPI) -> None:
     @app.exception_handler(StarletteHTTPException)
     async def _http_handler(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
         # exc.detail is not used: it can echo request data.
+        # Only Retry-After is forwarded from exc.headers (set by code, e.g. the rate limiter).
+        retry_after = (exc.headers or {}).get("Retry-After")
         return problem_response(
             status=exc.status_code,
             slug="http-error",
             title=_phrase(exc.status_code),
+            headers={"Retry-After": retry_after} if retry_after else None,
         )
