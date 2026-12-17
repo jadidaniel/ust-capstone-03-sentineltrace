@@ -17,7 +17,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.database import make_engine
-from app.modules.audit.service import append_event
+from app.modules.audit.service import AuditWriter, append_event
 from app.modules.cases.models import Alert, Case
 from app.modules.identity.models import AppUser, Tenant
 from app.modules.sar.models import SarDraft
@@ -97,7 +97,7 @@ def test_hitl_check_constraint_is_enforced_on_postgres(
 def test_audit_event_update_is_refused_on_postgres(
     pg_session: Session, pg_seed: dict[str, uuid.UUID]
 ) -> None:
-    append_event(pg_session, tenant_id=pg_seed["tenant"], event_type="case.opened")
+    append_event(pg_session, tenant_id=pg_seed["tenant"], event_type="case.created")
     pg_session.flush()
 
     with pytest.raises(IntegrityError, match="audit_event is append-only"):
@@ -107,7 +107,7 @@ def test_audit_event_update_is_refused_on_postgres(
 def test_audit_event_delete_is_refused_on_postgres(
     pg_session: Session, pg_seed: dict[str, uuid.UUID]
 ) -> None:
-    append_event(pg_session, tenant_id=pg_seed["tenant"], event_type="case.opened")
+    append_event(pg_session, tenant_id=pg_seed["tenant"], event_type="case.created")
     pg_session.flush()
 
     with pytest.raises(IntegrityError, match="audit_event is append-only"):
@@ -128,6 +128,7 @@ def test_sar_version_update_is_refused_on_postgres(
         draft_id=pg_seed["draft"],
         author_id=pg_seed["author"],
         content="Synthetic narrative for the PostgreSQL check.",
+        audit=AuditWriter(pg_session),
     )
     pg_session.flush()
 

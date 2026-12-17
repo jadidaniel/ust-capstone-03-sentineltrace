@@ -12,6 +12,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from app.modules.audit.models import AuditEvent
+from app.modules.audit.service import AuditWriter
 from app.modules.cases.models import CASE_STATE_VALUES, Case, CaseState
 from app.modules.identity.models import AccountAssignment, Role, RoleAssignment, Team
 from app.modules.sar.models import Approval, FilingRecord, SarDraft, SarVersion
@@ -29,6 +30,7 @@ def _version(session: Session, seed: Seed, content: str = "Synthetic draft text.
         draft_id=seed.draft_id,
         author_id=seed.author_id,
         content=content,
+        audit=AuditWriter(session),
     )
 
 
@@ -319,6 +321,7 @@ def test_draft_created_by_service_is_hitl_required(session: Session, seed: Seed)
         tenant_id=seed.tenant_id,
         case_id=seed.case_id,
         author_id=seed.author_id,
+        audit=AuditWriter(session),
     )
 
     assert draft.requires_compliance_hitl is True

@@ -15,6 +15,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
+from app.modules.audit.schemas import AuditEventType
+
 GENESIS_HASH = "0" * 64
 
 _PAYLOAD_REF_RE = re.compile(
@@ -51,8 +53,13 @@ class ChainVerification:
 
 
 def validate_event_type(value: str) -> None:
-    if not _EVENT_TYPE_RE.fullmatch(value):
+    """Accept only members of the closed ``AuditEventType`` list. The value is never echoed."""
+    if not isinstance(value, str) or not _EVENT_TYPE_RE.fullmatch(value):
         raise AuditRuleError("event_type must be lowercase words separated by '_' or '.'")
+    try:
+        AuditEventType(value)
+    except ValueError:
+        raise AuditRuleError("event_type is not in the closed AuditEventType list") from None
 
 
 def validate_payload_ref(value: str | None) -> None:
