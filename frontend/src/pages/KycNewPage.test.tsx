@@ -230,7 +230,7 @@ describe('KYC new customer screening', () => {
     stubApi(['Analyst'], { 'GET /onboarding': { items: [], total: 0, pending_review: 0 } });
     const { router } = renderApp('/kyc');
 
-    fireEvent.click(await screen.findByRole('link', { name: 'Screen a new customer' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'New screening' }));
 
     await waitFor(() => expect(router.state.location.pathname).toBe('/kyc/new'));
   });

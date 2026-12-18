@@ -138,8 +138,8 @@ describe('KYC screens', () => {
     stubApi(['Analyst'], { 'GET /onboarding': kycList });
     renderApp('/kyc');
 
-    expect(await screen.findByRole('table', { name: 'Screened customers' })).toBeInTheDocument();
+    expect(await screen.findByRole('table', { name: 'Screening history' })).toBeInTheDocument();
     expect(screen.getByText('Ana P*****')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'KYC-1' })).toBeInTheDocument();
+    expect(screen.getByRole('row', { name: 'Open screening KYC-1' })).toBeInTheDocument();
   });
 });
