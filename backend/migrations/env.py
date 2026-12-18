@@ -14,9 +14,12 @@ from sqlalchemy import Connection
 import app.modules.ai_gateway.models
 import app.modules.audit.models
 import app.modules.cases.models
+import app.modules.detection.models
 import app.modules.identity.models
+import app.modules.ingestion.models
 import app.modules.kyc.models
-import app.modules.sar.models  # noqa: F401
+import app.modules.sar.models
+import app.modules.screening.models  # noqa: F401
 from app.core.database import Base, database_url, make_engine
 from app.core.settings import Settings
 

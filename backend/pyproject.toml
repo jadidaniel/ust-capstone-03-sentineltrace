@@ -20,6 +20,8 @@ dependencies = [
     "pandas==3.1.2",
     "duckdb==2.0.1",
     "PyJWT==2.15.1",
+    # RS/PS/ES ID token signatures (OIDC sign-in); PyJWT needs it for the asymmetric algorithms
+    "cryptography==51.0.1",
     "python-multipart==0.0.34",
     "Pillow==13.0.0",
     "RapidFuzz==3.14.7",
@@ -36,6 +38,8 @@ dependencies = [
     "psycopg[binary]==3.3.10",
     # Rate limits and the LLM breaker (S0.3; newest versions checked against the index)
     "redis==8.2.1",
+    # Job queue (ADR-004). Celery 5.7 accepts redis 4.5.2+ except 5.0.2 and 5.1.0b4; 8.2.1 is in range.
+    "celery==5.7.0",
 ]
 
 [project.optional-dependencies]
@@ -63,6 +67,7 @@ pythonpath = ["."]
 addopts = "-ra --strict-markers --strict-config"
 markers = [
     "postgres: needs a disposable PostgreSQL database in TEST_DATABASE_URL; skipped otherwise",
+    "redis: needs a disposable Redis in TEST_REDIS_URL; skipped otherwise",
 ]
 
 [tool.ruff]

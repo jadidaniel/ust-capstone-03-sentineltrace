@@ -60,7 +60,8 @@ describe('PhotoComparison', () => {
     expect(screen.getByAltText('Customer photo (uploaded)')).toBeInTheDocument();
     expect(screen.getByText(/Entity WL-002 \(Synthetic Subject\)\. Similarity 91%; match threshold 85%/)).toBeInTheDocument();
     expect(screen.getByText(/Compliance Officer must compare the photos and decide/)).toBeInTheDocument();
-    expect(calls[0]?.authorization).toBe('Bearer test-token');
+    expect(calls[0]?.credentials).toBe('same-origin');
+    expect(calls[0]?.csrf).toBeNull(); // a GET carries no CSRF header
   });
 
   it('says so when the reference photo cannot be loaded', async () => {

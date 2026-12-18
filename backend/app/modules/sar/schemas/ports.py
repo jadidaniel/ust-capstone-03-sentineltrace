@@ -20,6 +20,7 @@ from app.modules.ai_gateway.schemas.guidance import (
     GuidanceResult,
     GuidanceRetriever,
 )
+from app.modules.audit.schemas import AuditRecorder
 from app.modules.sar.schemas.errors import ExportFile
 from app.modules.sar.schemas.views import DraftView, GuidancePanelView, JobView, VersionView
 
@@ -90,11 +91,39 @@ class CaseAccess(Protocol):
         """True when the case exists in the tenant and the user is assigned to its account."""
 
 
+# SAR progress names. The cases module maps them to case states (FR-CASE-02).
+SAR_STAGE_DRAFTED = "Drafted"
+SAR_STAGE_OFFICER_REVIEW = "Officer review"
+SAR_STAGE_APPROVED = "Approved"
+SAR_STAGE_FILED = "Filed"
+SAR_STAGE_REJECTED = "Rejected"
+
+
+class CaseStatePort(Protocol):
+    """How sar moves a case state without importing cases internals (S1.3).
+
+    Runs inside the caller's session and transaction, so the move and its audit event commit
+    or roll back with the SAR change. Approving, rejecting and filing are refused unless the
+    principal is a Compliance Officer. A move to the stage the case is already in is a no-op.
+    Returns the case state label after the call.
+    """
+
+    def advance(
+        self,
+        session: Session,
+        *,
+        principal: Principal,
+        case_id: uuid.UUID,
+        stage: str,
+        audit: AuditRecorder,
+    ) -> str: ...
+
+
 # --------------------------------------------------------------------------------- queue
 
 
 class DraftQueue(Protocol):
-    """Hands a drafting job to a worker. The job row is the durable state (ADR-004 pending)."""
+    """Hands a drafting job to a worker. The job row is the durable state (ADR-004)."""
 
     def enqueue(self, tenant_id: uuid.UUID, job_id: uuid.UUID) -> None: ...
 

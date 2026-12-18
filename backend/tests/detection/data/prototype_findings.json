@@ -1,0 +1,100 @@
+[
+  {
+    "account_id": "ACC-3305",
+    "typology": "structuring",
+    "severity": "high",
+    "txn_ids": [
+      "T056",
+      "T057",
+      "T058"
+    ],
+    "timestamps": [
+      "2026-12-08",
+      "2026-12-09",
+      "2026-12-10"
+    ],
+    "summary": "3 cash deposits of $9,000-$9,999.99 on consecutive days 2026-12-08 to 2026-12-10, totalling $28,200.00"
+  },
+  {
+    "account_id": "ACC-9042",
+    "typology": "structuring",
+    "severity": "high",
+    "txn_ids": [
+      "T001",
+      "T002",
+      "T003",
+      "T004"
+    ],
+    "timestamps": [
+      "2026-11-02",
+      "2026-11-03",
+      "2026-11-04",
+      "2026-11-05"
+    ],
+    "summary": "4 cash deposits of $9,000-$9,999.99 on consecutive days 2026-11-02 to 2026-11-05, totalling $39,200.00"
+  },
+  {
+    "account_id": "ACC-3305",
+    "typology": "velocity",
+    "severity": "medium",
+    "txn_ids": [
+      "T055",
+      "T057",
+      "T058",
+      "T059"
+    ],
+    "timestamps": [
+      "2026-12-09",
+      "2026-12-09",
+      "2026-12-10",
+      "2026-12-10"
+    ],
+    "summary": "Up to 5 transactions inside a 3-day window (threshold 4)"
+  },
+  {
+    "account_id": "ACC-5560",
+    "typology": "velocity",
+    "severity": "medium",
+    "txn_ids": [
+      "T063",
+      "T064",
+      "T065",
+      "T066",
+      "T067"
+    ],
+    "timestamps": [
+      "2026-12-12",
+      "2026-12-12",
+      "2026-12-13",
+      "2026-12-12",
+      "2026-12-13"
+    ],
+    "summary": "Up to 6 transactions inside a 3-day window (threshold 4)"
+  },
+  {
+    "account_id": "ACC-1177",
+    "typology": "card_data_exposure",
+    "severity": "medium",
+    "txn_ids": [
+      "T011",
+      "T013"
+    ],
+    "timestamps": [
+      "2026-11-01",
+      "2026-11-08"
+    ],
+    "summary": "2 memo field(s) contain a card number (masked in all outputs)"
+  },
+  {
+    "account_id": "ACC-3305",
+    "typology": "card_data_exposure",
+    "severity": "medium",
+    "txn_ids": [
+      "T059"
+    ],
+    "timestamps": [
+      "2026-12-10"
+    ],
+    "summary": "1 memo field(s) contain a card number (masked in all outputs)"
+  }
+]

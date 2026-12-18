@@ -19,7 +19,12 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 SecretName = Literal[
-    "database_password", "session_key", "oidc_client_secret", "audit_hash_key", "redis_url"
+    "database_password",
+    "session_key",
+    "oidc_client_secret",
+    "audit_hash_key",
+    "redis_url",
+    "tokenization_key",
 ]
 
 _SECRET_FILE_FIELDS: dict[SecretName, str] = {
@@ -28,6 +33,7 @@ _SECRET_FILE_FIELDS: dict[SecretName, str] = {
     "oidc_client_secret": "oidc_client_secret_file",
     "audit_hash_key": "audit_hash_key_file",
     "redis_url": "redis_url_file",
+    "tokenization_key": "tokenization_key_file",
 }
 
 # Secrets that must be present and readable before the service starts in prod.
@@ -89,8 +95,26 @@ class Settings(BaseSettings):
     oidc_issuer: str | None = None
     oidc_client_id: str | None = None
     oidc_client_secret_file: Path | None = None
+    # Sign-in (identity module). The browser-facing origin of the app (scheme and host, no path):
+    # it builds the redirect URI and is the only Origin accepted on state-changing requests.
+    public_base_url: str | None = None
+    # The tenant every sign-in belongs to (a single-tenant deployment). Unset: sign-in is off.
+    oidc_tenant_slug: str | None = None
+    # Where the IdP's discovery document is fetched when that differs from the issuer URL
+    # (for example a container-internal host). Its ``issuer`` must still equal OIDC_ISSUER.
+    oidc_discovery_url: str | None = None
+    # Claim that lists the user's IdP roles or groups (dotted path allowed), and an optional JSON
+    # file mapping an IdP value to an app role. Unmapped values grant nothing (FR-SEC-02).
+    oidc_role_claim: str = Field(default="roles", min_length=1, max_length=128)
+    oidc_role_map_file: Path | None = None
+    # Create the user (and its roles) at first sign-in. Off: an unknown user is refused.
+    oidc_auto_provision: bool = False
+    # Idle timeout of the session cookie (FR-SEC-07). The 8 h absolute limit is fixed.
+    session_idle_minutes: int = Field(default=30, ge=1, le=480)
 
     audit_hash_key_file: Path | None = None
+    # HMAC key for account tokenization (FR-ING-03). Unset: card and IBAN identifiers are refused.
+    tokenization_key_file: Path | None = None
 
     # Composition root (app/composition.py): the screening list file for KYC. Unset means the
     # KYC routes answer 503 (fail closed).
@@ -116,6 +140,11 @@ class Settings(BaseSettings):
     # minute per user on drafting and onboarding routes.
     redis_url: str | None = None  # no password in this value; use REDIS_URL_FILE for auth
     redis_url_file: Path | None = None
+    # ADR-004: "inprocess" (default, a thread pool in the API process) or "celery" (outbox, relay
+    # and a separate worker over Redis; needs REDIS_URL or REDIS_URL_FILE). The visibility
+    # timeout must exceed the job lease (10 min); the queue wiring refuses a smaller value.
+    queue_backend: Literal["inprocess", "celery"] = "inprocess"
+    celery_visibility_timeout_s: int = Field(default=3600, ge=60)
     rate_limit_per_user_min: int = Field(default=10, ge=1)
     breaker_failure_threshold: int = Field(default=3, ge=1)
     breaker_cooldown_s: float = Field(default=30.0, gt=0)
@@ -173,6 +202,28 @@ class Settings(BaseSettings):
             raise SettingsError("OTEL_EXPORTER_OTLP_ENDPOINT must not embed credentials")
         return candidate.rstrip("/")
 
+    @field_validator("public_base_url", "oidc_issuer", "oidc_discovery_url")
+    @classmethod
+    def _check_http_url(cls, value: str | None, info: Any) -> str | None:  # noqa: ANN401
+        if value is None or not value.strip():
+            return None
+        name = str(info.field_name).upper()
+        candidate = value.strip()
+        try:
+            parts = urlsplit(candidate)
+            _ = parts.port
+        except ValueError:
+            raise SettingsError(f"{name} is not a valid URL") from None
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise SettingsError(f"{name} must be an http or https URL")
+        if parts.username is not None or parts.password is not None:
+            raise SettingsError(f"{name} must not embed credentials")
+        if info.field_name == "public_base_url":
+            if parts.path not in ("", "/") or parts.query or parts.fragment:
+                raise SettingsError("PUBLIC_BASE_URL must be an origin: scheme, host and port only")
+            return f"{parts.scheme}://{parts.netloc}"
+        return candidate.rstrip("/")
+
     @field_validator("redis_url")
     @classmethod
     def _reject_password_in_redis_url(cls, value: str | None) -> str | None:
@@ -192,6 +243,13 @@ class Settings(BaseSettings):
             return self
         if self.database_url is None:
             raise SettingsError("DATABASE_URL is required when ENVIRONMENT is prod")
+        for variable, url in (
+            ("OIDC_ISSUER", self.oidc_issuer),
+            ("OIDC_DISCOVERY_URL", self.oidc_discovery_url),
+            ("PUBLIC_BASE_URL", self.public_base_url),
+        ):
+            if url is not None and not url.startswith("https://"):
+                raise SettingsError(f"{variable} must be https when ENVIRONMENT is prod")
         for name in _REQUIRED_IN_PROD:
             field = _SECRET_FILE_FIELDS[name]
             # Reads the file to prove it is present and non-empty; the value is discarded.

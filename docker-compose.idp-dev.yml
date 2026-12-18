@@ -1,0 +1,38 @@
+# Development identity provider: Keycloak (Apache 2.0, OIDC). DEV ONLY. Not for production, not
+# reachable from other hosts (bound to 127.0.0.1), runs the dev server with an H2 database.
+#
+# NOT RUN here: this file was written without a Docker host. Treat the first start as a test.
+#
+# Secrets are never in this file or in the realm export. Put these four variables in a git-ignored
+# env file (for example .env.idp-dev) and start with:
+#   docker compose -f docker-compose.idp-dev.yml --env-file .env.idp-dev up -d
+# Compose refuses to start if one is unset (the `:?` below):
+#   KEYCLOAK_ADMIN_PASSWORD        admin console password
+#   KEYCLOAK_BFF_CLIENT_SECRET     client secret of sentineltrace-bff; also write the same value to the
+#                                  file named by OIDC_CLIENT_SECRET_FILE on the machine running the API
+#   KEYCLOAK_DEV_USER_PASSWORD     password given to the synthetic dev-* users at import
+# See docs/production/keycloak-dev.md.
+name: sentineltrace-idp-dev
+
+services:
+  keycloak:
+    # Pinned tag. Check for a newer patch release of the same minor before first use.
+    image: quay.io/keycloak/keycloak:26.4.0
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: dev-admin-console
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?set KEYCLOAK_ADMIN_PASSWORD in the env file}
+      KC_HOSTNAME: http://localhost:8080
+      KC_HTTP_PORT: "8080"
+      # Substituted into the realm export at import time (${...} in the JSON).
+      KEYCLOAK_BFF_CLIENT_SECRET: ${KEYCLOAK_BFF_CLIENT_SECRET:?set KEYCLOAK_BFF_CLIENT_SECRET in the env file}
+      KEYCLOAK_DEV_USER_PASSWORD: ${KEYCLOAK_DEV_USER_PASSWORD:?set KEYCLOAK_DEV_USER_PASSWORD in the env file}
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./infra/keycloak/sentineltrace-dev-realm.json:/opt/keycloak/data/import/sentineltrace-dev-realm.json:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: "no"

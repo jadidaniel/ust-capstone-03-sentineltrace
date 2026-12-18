@@ -17,6 +17,7 @@ from app.modules.identity.models import (
     RoleAssignment,
     Team,
     TeamMember,
+    Tenant,
 )
 
 
@@ -27,6 +28,9 @@ class IdentityRepository:
     def _add(self, row: Any) -> None:  # noqa: ANN401 (any ORM row of this module)
         self._session.add(row)
         self._session.flush()
+
+    def get_tenant_by_slug(self, slug: str) -> Tenant | None:
+        return self._session.scalars(select(Tenant).where(Tenant.slug == slug)).first()
 
     def add_user(self, user: AppUser) -> None:
         self._add(user)

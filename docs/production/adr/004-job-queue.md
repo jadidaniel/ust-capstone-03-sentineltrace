@@ -1,6 +1,6 @@
 # ADR-004: Job queue: Celery on Redis with a Postgres outbox
 
-Status: Proposed (default; confirm at the start of MVP-0 sprint 1) · Date: 2026-12-16
+Status: Accepted (sponsor confirmed Celery on Redis with a Postgres outbox, 2026-12-18) · Date: 2026-12-16
 
 ## Context
 SAR drafting takes 100 to 120 seconds on the fallback model and can take longer under load. Batch ingestion and detection run for minutes. These must not block requests, and a worker that dies mid-job must not lose the job. Events that change state must reach the queue exactly when the state changes.
@@ -55,3 +55,30 @@ Purpose: give the sponsor enough to confirm or reject the default. This brief do
 7. Which role carries on-call for the worker and queue after go-live? (Role only; names are assigned by the sponsor.)
 8. Is the spike (verifying the [verify] items) approved before MVP-0 sprint 1, and who runs it?
 9. Once confirmed, should Status change to Accepted and ARCHITECTURE section 10 and ROADMAP section 7 be updated to match?
+
+
+## Implementation and spike (2026-12-18)
+
+**What was built** (`backend/`): `app/core/celery_app.py` (Celery factory), `app/core/outbox.py` (outbox table model, `add_outbox`, `OutboxRelay`), `app/sar_celery.py` (`CeleryDraftQueue` behind the existing `DraftQueue` port, three tasks, beat schedule), `app/queue_wiring.py`, `app/worker.py` (entrypoint), migration `queue_0004`. `InProcessQueue` and `FakeQueue` stay. `QUEUE_BACKEND=inprocess` is the default; `celery` needs `REDIS_URL` or `REDIS_URL_FILE`.
+
+**Choices:**
+- **Job state:** the existing `sar_job` table is the `job` table (status queued, running, succeeded, failed; attempts; `lease_expires_at`; progress; failure code). It already had what this ADR asks for, so no second table. A later job type (ingestion, detection) needs its own job table or a generalisation; that is open.
+- **Outbox:** new table `queue_outbox` (`seq` orders rows; `dedupe_key` is unique; payload is IDs only; `last_error` is an exception class name). `SarService.start_drafting` accepts an `on_job_created` hook so the outbox row commits in the transaction that creates the job. `enqueue` after the commit is then a no-op that makes one best-effort relay round. If the hook is not wired, `enqueue` writes the row itself and a crash between the two is repaired by the reaper.
+- **Relay:** only the oldest unpublished row per aggregate is eligible in a round, so a later row cannot overtake an earlier one even with two relays running (`FOR UPDATE SKIP LOCKED` on PostgreSQL). A broker error blocks that aggregate only. Delivery is at least once. Runs after each enqueue and as a beat task every 5 s.
+- **Reaper:** beat task every 60 s calling the existing `requeue_stale_jobs`, then `redeliver` for each returned job. The dedupe key is job ID plus attempt number, so a second attempt is a new message and a lost message for the same attempt is redelivered by resetting its row.
+- **Idempotency:** `DraftingWorker.run` claims a job only while it is `queued`, so a duplicate delivery returns without a model call (tested: three deliveries, one model call).
+- **Celery settings:** `task_acks_late`, `task_reject_on_worker_lost`, `worker_prefetch_multiplier=1`, `task_time_limit` equal to the lease (10 min), `visibility_timeout` 3600 s (setting `CELERY_VISIBILITY_TIMEOUT_S`; the factory refuses a value not longer than the lease), JSON only, `shared=False` on the tasks.
+
+**Spike on the [verify] items** (Celery 5.7.0, kombu 5.7.0, redis-py 8.2.1 as pinned, Python 3.13, Windows, no Docker, no Redis):
+
+| Item | Checked | Result |
+| --- | --- | --- |
+| Eager mode for unit tests | Ran a task with `task_always_eager` and `apply_async` | Works (result returned in process). `send_task` ignores eager mode (Celery warns `AlwaysEagerIgnored`), and the relay uses `send_task`, so tests use a fake publisher and `Task.apply`, not eager `send_task`. |
+| In-memory broker | `memory://` with `send_task`, then read from the queue | Works: the message arrives with the task name in its headers and the kwargs in the body. Used for the Celery app in tests; no worker process was started. |
+| `visibility_timeout` option | Read kombu's Redis transport source; set `broker_transport_options` and read it back from a connection | The option exists, default 3600 s, and is applied per channel. Redis redelivers an unacknowledged message once it is older than this, checked by a periodic sweep (`restore_visible`, every `unacked_restore_interval` x `unacked_restore_throttle` = about 100 s by default). So redelivery can be later than the timeout by up to that sweep period. |
+| `acks_late` and `reject_on_worker_lost` | Confirmed the config keys exist and take effect on the task objects; read `celery/worker/request.py` | Config is accepted. The actual redelivery after a killed worker was NOT observed. |
+| Lease versus redelivery | Reasoned from the above | Visibility timeout must exceed the lease and the task time limit, or Redis delivers a message a second time while the first run is alive. Handled by the factory check and by job-ID idempotency; the second delivery would be a no-op. |
+| Per-provider concurrency limits in Redis | Not checked | Not built. |
+| arq | Not checked (not chosen) | n/a |
+
+**Could not check (no Docker, no Redis, no PostgreSQL here):** a real Redis round trip; a real worker killed mid-task and the message coming back; the `SKIP LOCKED` relay under two concurrent relays on PostgreSQL; the partial index and `queue_0004` on PostgreSQL; beat running two schedules. Marked tests exist and are skipped without `TEST_REDIS_URL` or `TEST_DATABASE_URL` (`backend/tests/queue/test_queue_integration.py`). Redelivery timing under a real kill, and the sweep period, should be measured in the performance run.

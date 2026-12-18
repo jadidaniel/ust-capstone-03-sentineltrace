@@ -24,6 +24,9 @@ from app.core.json_logging import configure_json_logging
 from app.core.security_headers import SecurityHeadersMiddleware
 from app.core.settings import Settings
 from app.core.telemetry import Telemetry, activate_telemetry, configure_telemetry
+from app.modules.detection.api import include_detection
+from app.modules.identity.api import include_identity
+from app.modules.ingestion.api import router as ingestion_router
 from app.modules.kyc.api import router as kyc_router
 from app.modules.sar.api import include_sar
 
@@ -89,7 +92,10 @@ def create_app(settings: Settings | None = None, *, telemetry: Telemetry | None 
         )
 
     app.include_router(kyc_router, prefix=f"{API_PREFIX}/kyc")
+    app.include_router(ingestion_router, prefix=API_PREFIX)
     include_sar(app, API_PREFIX)
+    include_detection(app, API_PREFIX)
+    include_identity(app, API_PREFIX)
 
     # With no database configured the module routes stay unwired and answer 503.
     if resolved.database_url is not None:

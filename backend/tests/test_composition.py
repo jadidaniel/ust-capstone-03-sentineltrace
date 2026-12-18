@@ -220,16 +220,16 @@ def test_a_case_in_another_tenant_or_a_missing_case_is_refused(
 # ------------------------------------------------------------------------ fail closed
 
 
-def test_sar_is_not_attached_without_a_ledger(
+def test_sar_uses_the_ingested_ledger_when_none_is_passed(
     sqlite_engine: Engine,
     seed: Seed,
     tmp_path: Path,
 ) -> None:
     client, composed = _client(sqlite_engine, _settings(tmp_path))
-    assert composed.sar_attached is False
+    assert composed.sar_attached is True
     _grant(sqlite_engine, seed, seed.approver_id, "compliance_officer")
     client.cookies.update(_cookie(seed, "sub-officer-001"))
-    assert client.get(f"/api/v1/cases/{seed.case_id}/sar-drafts").status_code == 503
+    assert client.get(f"/api/v1/cases/{seed.case_id}/sar-drafts").status_code == 200
 
 
 def test_kyc_is_attached_only_with_a_watchlist(
@@ -272,8 +272,15 @@ def test_drafting_enqueues_on_the_configured_queue(
     assert composed.queue is queue
     assert queue.handler is not None
     _grant(sqlite_engine, seed, seed.approver_id, "compliance_officer")
-    client.cookies.update(_cookie(seed, "sub-officer-001"))
-    response = client.post(f"/api/v1/cases/{seed.case_id}/sar-drafts")
+    cookies = _cookie(seed, "sub-officer-001")
+    client.cookies.update(cookies)
+    url = f"/api/v1/cases/{seed.case_id}/sar-drafts"
+    # State-changing routes need the CSRF header that goes with the session (FR-SEC-06).
+    assert client.post(url).status_code == 403
+    codec = SessionCodec(KEY)
+    claims = codec.verify(cookies[SESSION_COOKIE])
+    assert claims is not None
+    response = client.post(url, headers={"X-CSRF-Token": codec.csrf_token(claims)})
     assert response.status_code == 202
     assert len(queue.pending) == 1
 

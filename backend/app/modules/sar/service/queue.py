@@ -1,9 +1,10 @@
 """Queue implementations behind the ``DraftQueue`` port.
 
-ADR-004 (Celery on Redis with a Postgres outbox) is not confirmed, so nothing here depends on
-a broker. The ``sar_job`` row is the durable state. A queue only delivers a job ID to a
-handler. ``InProcessQueue`` runs handlers on a background thread. ``FakeQueue`` is for tests:
-it records IDs and runs them only when asked. A Celery or arq adapter would implement the same
+ADR-004 (Celery on Redis with a Postgres outbox) is built in ``app/sar_celery.py``, outside
+this module because the sar module may not import a broker client. Nothing in this file
+depends on a broker. The ``sar_job`` row is the durable state. A queue only delivers a job ID
+to a handler. ``InProcessQueue`` runs handlers on a background thread. ``FakeQueue`` is for
+tests: it records IDs and runs them only when asked. ``CeleryDraftQueue`` implements the same
 one-method port.
 """
 

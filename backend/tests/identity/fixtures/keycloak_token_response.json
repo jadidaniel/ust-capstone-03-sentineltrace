@@ -1,0 +1,11 @@
+{
+  "access_token": "synthetic-access-token-not-a-real-jwt",
+  "expires_in": 300,
+  "refresh_expires_in": 1800,
+  "refresh_token": "synthetic-refresh-token-not-a-real-jwt",
+  "token_type": "Bearer",
+  "id_token": "<replaced-by-the-test>",
+  "not-before-policy": 0,
+  "session_state": "00000000-0000-4000-8000-000000000001",
+  "scope": "openid email profile"
+}

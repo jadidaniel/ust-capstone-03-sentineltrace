@@ -132,6 +132,81 @@ services:
       - internal
     restart: unless-stopped
 
+  # ADR-004 job queue. Redis carries broker messages only; job state lives in PostgreSQL.
+  # Internal network only: no published port, no route to the internet. Not run (no Docker here).
+  queue-redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    user: "999:999"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - internal
+    restart: unless-stopped
+
+  # Queue worker: same backend image as the API, different command. Consumes the drafting and
+  # maintenance queues. It reaches PostgreSQL, Redis and (for drafting) the egress proxy and Ollama
+  # on the internal network only; it has no direct internet route. It exits until a LedgerReader
+  # exists (app/worker.py), so restart is on-failure. Needs DATABASE_URL and REDIS_URL in .env.
+  worker:
+    build:
+      context: backend
+      dockerfile: Dockerfile
+    image: sentineltrace-backend:prod
+    command: ["python", "-m", "app.worker", "worker"]
+    env_file: .env
+    environment:
+      QUEUE_BACKEND: celery
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_INTERNAL_HOSTS: ollama
+      HTTPS_PROXY: http://egress-proxy:3128
+      HTTP_PROXY: http://egress-proxy:3128
+      NO_PROXY: ollama,queue-redis,otel-collector,localhost,127.0.0.1
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - internal
+    depends_on:
+      - queue-redis
+      - egress-proxy
+      - ollama
+    restart: on-failure
+
+  # Beat: schedules the outbox relay (5 s) and the lease reaper (60 s). Run exactly one.
+  worker-beat:
+    build:
+      context: backend
+      dockerfile: Dockerfile
+    image: sentineltrace-backend:prod
+    command: ["python", "-m", "app.worker", "beat"]
+    env_file: .env
+    environment:
+      QUEUE_BACKEND: celery
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - internal
+    depends_on:
+      - queue-redis
+    restart: on-failure
+
 networks:
   internal:
     internal: true

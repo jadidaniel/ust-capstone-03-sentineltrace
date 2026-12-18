@@ -7,12 +7,6 @@ from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from sqlalchemy import Engine, inspect, text
 
-import app.modules.ai_gateway.models
-import app.modules.audit.models
-import app.modules.cases.models
-import app.modules.identity.models
-import app.modules.kyc.models
-import app.modules.sar.models  # noqa: F401
 from app.core.database import Base
 from tests.persistence.conftest import alembic_config, make_sqlite_memory_engine
 
@@ -44,7 +38,29 @@ EXPECTED_TABLES |= {
     "sar_draft_guidance",
     "sar_draft_guidance_passage",
 }
+# queue_0004: transactional outbox (ADR-004).
+EXPECTED_TABLES |= {"queue_outbox"}
 EXPECTED_TABLES |= {"kyc_application", "kyc_attestation", "kyc_risk_rating", "kyc_decision"}
+# ing_0004: ingestion (S1.1).
+EXPECTED_TABLES |= {
+    "account",
+    "ingestion_batch",
+    "ledger_transaction",
+    "ingestion_quarantine",
+    "ingestion_idempotency",
+}
+# cases_scr_0004: case SLA, closure, attachments and screening (S1.3).
+EXPECTED_TABLES |= {
+    "case_sla",
+    "case_closure",
+    "case_attachment",
+    "screening_list_version",
+    "screening_list_entry",
+    "screening_hit",
+    "screening_disposition",
+}
+# det_0004: detection rule versions and findings (S1.2).
+EXPECTED_TABLES |= {"rule_version", "alert_detail", "finding"}
 
 
 def _tables(engine: Engine) -> set[str]:

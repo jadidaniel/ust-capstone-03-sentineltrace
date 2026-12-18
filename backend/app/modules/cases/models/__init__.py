@@ -9,6 +9,7 @@ from datetime import datetime
 from enum import StrEnum
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -41,6 +42,38 @@ class CaseState(StrEnum):
 
 
 CASE_STATE_VALUES: tuple[str, ...] = tuple(state.value for state in CaseState)
+
+
+class Priority(StrEnum):
+    """Case priority. It sets the SLA window (FR-CASE-04)."""
+
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+PRIORITY_VALUES: tuple[str, ...] = tuple(p.value for p in Priority)
+
+
+class CloseReason(StrEnum):
+    """Reason codes for closing a case (FR-CASE-08)."""
+
+    NO_SAR = "no_sar"
+    SAR_FILED_INTERNALLY = "sar_filed_internally"
+    FALSE_POSITIVE = "false_positive"
+
+
+CLOSE_REASON_VALUES: tuple[str, ...] = tuple(r.value for r in CloseReason)
+
+
+class ScanStatus(StrEnum):
+    """Malware scan result stored with an attachment. Infected files are never stored."""
+
+    CLEAN = "clean"
+
+
+SCAN_STATUS_VALUES: tuple[str, ...] = tuple(s.value for s in ScanStatus)
 
 
 class Alert(Base):
@@ -152,11 +185,106 @@ class CaseComment(Base):
     )
 
 
+class CaseSla(Base):
+    """SLA timer of one case (FR-CASE-04). ``breached_at`` is set once, at the first breach."""
+
+    __tablename__ = "case_sla"
+
+    case_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenant.id"), nullable=False)
+    priority: Mapped[str] = mapped_column(String(16), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    breached_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(in_check("priority", PRIORITY_VALUES), name="ck_case_sla_priority"),
+        CheckConstraint("due_at > started_at", name="ck_case_sla_window"),
+        ForeignKeyConstraint(
+            ["tenant_id", "case_id"], ["case.tenant_id", "case.id"], name="fk_case_sla_case"
+        ),
+        Index("ix_case_sla_tenant_id_due_at", "tenant_id", "due_at"),
+    )
+
+
+class CaseClosure(Base):
+    """Why and by whom a case was closed. Closed cases are read-only (FR-CASE-08)."""
+
+    __tablename__ = "case_closure"
+
+    case_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenant.id"), nullable=False)
+    reason_code: Mapped[str] = mapped_column(String(32), nullable=False)
+    closed_by: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    closed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            in_check("reason_code", CLOSE_REASON_VALUES), name="ck_case_closure_reason"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "case_id"], ["case.tenant_id", "case.id"], name="fk_case_closure_case"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "closed_by"],
+            ["app_user.tenant_id", "app_user.id"],
+            name="fk_case_closure_user",
+        ),
+    )
+
+
+class CaseAttachment(Base):
+    """Metadata of a file kept in object storage. The bytes are never in the database."""
+
+    __tablename__ = "case_attachment"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenant.id"), nullable=False)
+    case_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    uploaded_by: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    scan_status: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint("size_bytes > 0", name="ck_case_attachment_size"),
+        CheckConstraint("length(sha256) = 64", name="ck_case_attachment_sha256"),
+        CheckConstraint(
+            in_check("scan_status", SCAN_STATUS_VALUES), name="ck_case_attachment_scan"
+        ),
+        UniqueConstraint("tenant_id", "storage_key", name="uq_case_attachment_storage_key"),
+        ForeignKeyConstraint(
+            ["tenant_id", "case_id"], ["case.tenant_id", "case.id"], name="fk_case_attachment_case"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "uploaded_by"],
+            ["app_user.tenant_id", "app_user.id"],
+            name="fk_case_attachment_user",
+        ),
+        Index("ix_case_attachment_case_id", "tenant_id", "case_id"),
+    )
+
+
 __all__ = [
     "CASE_STATE_VALUES",
+    "CLOSE_REASON_VALUES",
+    "PRIORITY_VALUES",
+    "SCAN_STATUS_VALUES",
     "Alert",
     "Case",
+    "CaseAttachment",
+    "CaseClosure",
     "CaseComment",
+    "CaseSla",
     "CaseState",
     "CaseTransition",
+    "CloseReason",
+    "Priority",
+    "ScanStatus",
 ]

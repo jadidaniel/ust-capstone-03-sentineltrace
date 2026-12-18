@@ -1,11 +1,12 @@
 """Composition helpers: build the SAR runtime (API side) and the drafting worker.
 
 The composition root passes the ledger, case access, audit recorder factory, queue and
-identity resolver. Nothing here chooses a queue technology (ADR-004 is not confirmed).
+identity resolver. Nothing here chooses a queue technology (ADR-004: ``queue_backend`` setting).
 """
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 
@@ -35,6 +36,7 @@ def build_runtime(
     queue: DraftQueue,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     guidance: GuidanceRetriever | None = None,
+    on_job_created: Callable[[Session, uuid.UUID, uuid.UUID], None] | None = None,
 ) -> SarRuntime:
     def service_factory(session: Session) -> SarService:
         return SarService(
@@ -44,6 +46,7 @@ def build_runtime(
             case_access=case_access,
             clock=clock,
             guidance=guidance,
+            on_job_created=on_job_created,
         )
 
     return SarRuntime(

@@ -96,8 +96,11 @@ class SarService:
         case_access: CaseAccess,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         guidance: GuidanceRetriever | None = None,
+        on_job_created: Callable[[Session, uuid.UUID, uuid.UUID], None] | None = None,
     ) -> None:
         self._guidance = guidance
+        # ADR-004: lets a queue add its outbox row in the transaction that creates the job.
+        self._on_job_created = on_job_created
         self._session = session
         self._repo = SarRepository(session)
         self._audit = audit
@@ -179,6 +182,8 @@ class SarService:
             updated_at=now,
         )
         self._repo.add_job(job)
+        if self._on_job_created is not None:
+            self._on_job_created(self._session, principal.tenant_id, job.id)
         return self._job_view(job), True
 
     def get_job(self, principal: Principal, job_id: uuid.UUID) -> JobView:

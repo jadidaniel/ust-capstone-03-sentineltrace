@@ -1,70 +1,65 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderApp } from '../test/renderApp';
-import { stubApi, stubSession } from '../test/mockApi';
-import { setAccessToken } from '../api/client';
-import { setSession } from '../api/session';
+import { stubApi, stubSession, TEST_CSRF } from '../test/mockApi';
 
-// Signed out, with the API double still in place for the sign-in call.
-function signedOutWith(routes: Parameters<typeof stubApi>[1]) {
-  const api = stubApi([], routes);
-  setSession(null);
-  setAccessToken(null);
-  return api;
-}
+const NO_DATA = { 'GET /findings': [], 'GET /screening': [], 'GET /transactions': [] };
 
-describe('session handling (demo bearer token)', () => {
-  it('redirects a signed-out visitor from a signed-in screen to /login with no network call', async () => {
+describe('session handling (BFF cookie session)', () => {
+  it('redirects a signed-out visitor from a signed-in screen to /login after one session check', async () => {
     const fetchMock = stubSession({ kind: 'signedOut' });
     const { router } = renderApp('/alerts');
 
     await waitFor(() => expect(router.state.location.pathname).toBe('/login'));
     expect(await screen.findByRole('heading', { level: 1, name: 'Sign in to SentinelTrace' })).toBeInTheDocument();
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/v1/auth/session');
   });
 
-  it('signs in through the form, stores the token in memory and opens Alerts', async () => {
-    const { calls } = signedOutWith({
-      'POST /auth/login': {
-        access_token: 'token-xyz',
-        token_type: 'bearer',
-        user_id: 'analyst-1',
-        display_name: 'Analyst One',
-        role: 'analyst',
-      },
-      'GET /findings': [],
-      'GET /screening': [],
-      'GET /transactions': [],
+  it('restores the session after a reload from the cookie, with no sign-in form', async () => {
+    const { calls } = stubApi(['Compliance Officer'], NO_DATA);
+    renderApp('/alerts');
+
+    expect(await screen.findByText('Signed in as: Compliance Officer')).toBeInTheDocument();
+    expect(calls[0]?.path).toBe('/auth/session');
+    expect(calls[0]?.credentials).toBe('same-origin');
+    expect(calls.some((c) => c.csrf !== null)).toBe(false); // only GETs so far
+  });
+
+  it('the sign-in button leaves for the backend, which redirects to the identity provider', async () => {
+    stubSession({ kind: 'signedOut' });
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...window.location, assign });
+    renderApp('/login');
+
+    expect(screen.queryByLabelText(/Password/)).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
+
+    expect(assign).toHaveBeenCalledWith('/api/v1/auth/login?return_to=%2Falerts');
+  });
+
+  it('shows a generic message after a failed sign-in and no reason from the provider', async () => {
+    stubSession({ kind: 'signedOut' });
+    renderApp('/login?error=signin_failed');
+
+    expect(await screen.findByText(/Sign-in did not complete/)).toBeInTheDocument();
+  });
+
+  it('sends the CSRF token from the session on a state-changing call', async () => {
+    const { calls } = stubApi(['Compliance Officer'], {
+      ...NO_DATA,
+      'POST /auth/logout': { end_session_url: null },
     });
-    const { router } = renderApp('/login');
+    renderApp('/alerts');
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
 
-    fireEvent.change(await screen.findByLabelText(/User name/), { target: { value: 'analyst-1' } });
-    fireEvent.change(screen.getByLabelText(/Password/), { target: { value: 'not-a-real-password' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
-
-    await waitFor(() => expect(router.state.location.pathname).toBe('/alerts'));
-    const login = calls.find((c) => c.path === '/auth/login');
-    expect(login?.body).toEqual({ username: 'analyst-1', password: 'not-a-real-password' });
-    expect(await screen.findByText('Signed in as: Analyst One (Analyst)')).toBeInTheDocument();
-    const findings = calls.find((c) => c.path === '/findings');
-    expect(findings?.authorization).toBe('Bearer token-xyz');
-  });
-
-  it('shows the API refusal on a wrong password and stays on the login page', async () => {
-    signedOutWith({ 'POST /auth/login': [401, { detail: 'Incorrect user name or password' }] });
-    const { router } = renderApp('/login');
-
-    fireEvent.change(await screen.findByLabelText(/User name/), { target: { value: 'analyst-1' } });
-    fireEvent.change(screen.getByLabelText(/Password/), { target: { value: 'wrong-password-value' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
-
-    expect(await screen.findByText('Incorrect user name or password.')).toBeInTheDocument();
-    expect(router.state.location.pathname).toBe('/login');
+    await waitFor(() => expect(calls.some((c) => c.path === '/auth/logout')).toBe(true));
+    expect(calls.find((c) => c.path === '/auth/logout')?.csrf).toBe(TEST_CSRF);
   });
 
   it('writes no token to localStorage, sessionStorage or cookies', async () => {
     const setItem = vi.spyOn(Storage.prototype, 'setItem');
-    stubApi(['Analyst'], { 'GET /findings': [], 'GET /screening': [], 'GET /transactions': [] });
+    stubApi(['Analyst'], NO_DATA);
     renderApp('/alerts');
 
     await screen.findByRole('heading', { level: 1, name: 'Alerts' });
@@ -74,12 +69,46 @@ describe('session handling (demo bearer token)', () => {
     expect(document.cookie).toBe('');
   });
 
-  it('sign out clears the session and returns to /login', async () => {
-    stubApi(['Analyst'], { 'GET /findings': [], 'GET /screening': [], 'GET /transactions': [] });
+  it('sign out returns to /login when the provider has no end-session page', async () => {
+    stubApi(['Analyst'], { ...NO_DATA, 'POST /auth/logout': { end_session_url: null } });
     const { router } = renderApp('/alerts');
 
     fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/login'));
     expect(await screen.findByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+  });
+
+  it('sign out goes to the identity provider end-session page when there is one', async () => {
+    stubApi(['Analyst'], {
+      ...NO_DATA,
+      'POST /auth/logout': { end_session_url: 'https://idp.example/logout?client_id=x' },
+    });
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...window.location, assign });
+    renderApp('/alerts');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith('https://idp.example/logout?client_id=x'));
+  });
+
+  it('a 401 from a data call (idle timeout, role removed) sends the user to /login', async () => {
+    stubApi(['Analyst'], { ...NO_DATA, 'GET /findings': [401, { title: 'Authentication required' }] });
+    const { router } = renderApp('/alerts');
+
+    await waitFor(() => expect(router.state.location.pathname).toBe('/login'));
+  });
+
+  it('drops a role the app does not know (deny by default)', async () => {
+    stubApi(['Analyst'], {
+      ...NO_DATA,
+      'GET /auth/session': {
+        user_id: 'u1',
+        roles: ['analyst', 'model_risk_validator', 'root'],
+        csrf_token: TEST_CSRF,
+      },
+    });
+    renderApp('/alerts');
+
+    expect(await screen.findByText('Signed in as: Analyst')).toBeInTheDocument();
   });
 });

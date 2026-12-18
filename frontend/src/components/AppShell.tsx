@@ -26,10 +26,16 @@ export function AppShell() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
-  function onSignOut() {
-    signOut();
+  async function onSignOut() {
+    // The backend clears the session cookie. If the identity provider has an end-session page,
+    // the browser goes there next so that session ends too; it returns to /login.
+    const endSessionUrl = await signOut();
     queryClient.clear();
-    void navigate({ to: '/login' });
+    if (endSessionUrl !== null) {
+      window.location.assign(endSessionUrl);
+      return;
+    }
+    await navigate({ to: '/login' });
   }
 
   // Nav visibility is a UI convenience only. The server is authoritative for
@@ -56,9 +62,9 @@ export function AppShell() {
         {roles.length > 0 && (
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
             <Typography variant="body2" color="text.secondary">
-              Signed in as: {session?.displayName} ({roles.join(', ')})
+              Signed in as: {roles.join(', ')}
             </Typography>
-            <Button size="small" variant="outlined" onClick={onSignOut}>
+            <Button size="small" variant="outlined" onClick={() => void onSignOut()}>
               Sign out
             </Button>
           </Box>
