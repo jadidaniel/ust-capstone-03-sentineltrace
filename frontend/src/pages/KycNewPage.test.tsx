@@ -1,5 +1,5 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { KycMeta, KycScreenResult } from '../api/kycApplications';
 import { stubApi } from '../test/mockApi';
 import { renderApp } from '../test/renderApp';
@@ -59,6 +59,11 @@ function future(): string {
 }
 
 describe('KYC new customer screening', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    Object.assign(URL, { createObjectURL: undefined, revokeObjectURL: undefined });
+  });
+
   it('loads the dropdowns from /onboarding/meta', async () => {
     const { calls } = stubApi(['Analyst'], base);
     renderApp('/kyc/new');
@@ -137,6 +142,23 @@ describe('KYC new customer screening', () => {
     expect(await screen.findByText(/was not face-screened/)).toBeInTheDocument();
     const body = calls.find((call) => call.method === 'POST')?.body as Record<string, unknown>;
     expect(body.photo).toBeInstanceOf(File);
+  });
+
+  it('previews the chosen photo and removes it on request', async () => {
+    // jsdom never loads images, so skip the size probe (it treats a missing Image as unknown size).
+    vi.stubGlobal('Image', undefined);
+    Object.assign(URL, { createObjectURL: () => 'blob:preview', revokeObjectURL: () => undefined });
+    stubApi(['Analyst'], base);
+    renderApp('/kyc/new');
+    await screen.findByRole('form', { name: 'New customer screening' });
+
+    const file = new File([new Uint8Array(500)], 'face.png', { type: 'image/png' });
+    fireEvent.change(screen.getByLabelText('Customer photo'), { target: { files: [file] } });
+    expect(await screen.findByAltText('Preview of the chosen customer photo')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove photo' }));
+    expect(screen.queryByAltText('Preview of the chosen customer photo')).not.toBeInTheDocument();
+    expect(screen.getByText('No photo chosen')).toBeInTheDocument();
   });
 
   it('rejects a photo that is too large or not an image, without calling the API', async () => {

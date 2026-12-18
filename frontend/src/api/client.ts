@@ -68,10 +68,10 @@ async function errorBody(
   }
 }
 
-export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function send(path: string, init: RequestInit, accept: string): Promise<Response> {
   const method = (init.method ?? 'GET').toUpperCase();
   const headers = new Headers(init.headers);
-  headers.set('Accept', 'application/json');
+  headers.set('Accept', accept);
   if (accessToken !== null) {
     headers.set('Authorization', `Bearer ${accessToken}`);
   }
@@ -91,6 +91,11 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     const { detail, fieldErrors } = await errorBody(response);
     throw new ApiError(response.status, detail, fieldErrors);
   }
+  return response;
+}
+
+export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await send(path, init, 'application/json');
   if (response.status === 204) {
     return undefined as T;
   }
@@ -98,6 +103,16 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     return (await response.json()) as T;
   } catch {
     // For example, a dev server that returns index.html for an unknown route.
+    throw new ApiError(0);
+  }
+}
+
+/** GET a binary body (for example a PNG) with the same bearer header and error handling. */
+export async function apiBlob(path: string): Promise<Blob> {
+  const response = await send(path, {}, 'image/*');
+  try {
+    return await response.blob();
+  } catch {
     throw new ApiError(0);
   }
 }

@@ -54,6 +54,9 @@ export function stubApi(roles: string[], routes: Record<string, RouteAnswer>) {
       return json({ detail: 'not found in test double' }, 404);
     }
     const answer = routes[key];
+    if (answer instanceof Blob) {
+      return new Response(answer, { status: 200, headers: { 'Content-Type': answer.type || 'image/png' } });
+    }
     if (Array.isArray(answer) && answer.length === 2 && typeof answer[0] === 'number') {
       return json(answer[1], answer[0]);
     }

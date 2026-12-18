@@ -1,7 +1,7 @@
 // Typed calls for customer onboarding screening. They use the API the demo sign-in talks to
 // (`/onboarding/meta` and `/onboarding/screen`, app/api.py). There is no field for a government ID
 // number, here or in the API (ADR-006). The photo is sent once for screening.
-import { apiRequest } from './client';
+import { apiBlob, apiRequest } from './client';
 
 export interface DocRule {
   expiry: string; // none | required_future | recent_3m | optional
@@ -57,6 +57,8 @@ export type KycFields = Record<
 
 export const kycApplications = {
   meta: () => apiRequest<KycMeta>('/onboarding/meta'),
+  /** The watchlist reference photo (PNG) for one entity; needs the bearer token, so it is fetched as a Blob. */
+  watchlistPhoto: (entityId: string) => apiBlob(`/onboarding/watchlist-photo/${encodeURIComponent(entityId)}`),
   screen: (fields: KycFields, photo: File | null) => {
     const body = new FormData();
     for (const [name, value] of Object.entries(fields)) body.append(name, value);

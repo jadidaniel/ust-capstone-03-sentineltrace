@@ -18,6 +18,7 @@ import {
   precheckOnboarding,
   readImageSize,
 } from '../features/kycPrecheck';
+import { PhotoComparison, PhotoPreview } from '../features/PhotoComparison';
 import { nice } from '../lib/format';
 import { SCREENS } from '../routes/screens';
 
@@ -51,6 +52,7 @@ export function KycNewPage() {
   usePageTitle(SCREENS.kycNew.title);
   const [form, setForm] = useState<KycFields>(EMPTY);
   const [photo, setPhoto] = useState<File | null>(null);
+  const [photoKey, setPhotoKey] = useState(0); // new key resets the file input on Remove
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
 
@@ -258,6 +260,7 @@ export function KycNewPage() {
               <input
                 type="file"
                 hidden
+                key={photoKey}
                 accept="image/png,image/jpeg"
                 onChange={(event) => void onPhoto(event)}
                 aria-label="Customer photo"
@@ -271,6 +274,15 @@ export function KycNewPage() {
                 {photoError ?? fieldError('photo')}
               </Typography>
             )}
+            {photo && (
+              <PhotoPreview
+                file={photo}
+                onRemove={() => {
+                  setPhoto(null);
+                  setPhotoKey((key) => key + 1);
+                }}
+              />
+            )}
             <Typography variant="body2" color="text.secondary">
               Face matching is a triage signal for a person to review. Its threshold is not yet calibrated.
             </Typography>
@@ -282,7 +294,7 @@ export function KycNewPage() {
         </Box>
       </Paper>
 
-      {result && <ScreeningResult result={result} photoSent={photo !== null} />}
+      {result && <ScreeningResult result={result} photoSent={photo !== null} photo={photo} />}
     </Box>
   );
 }
@@ -295,7 +307,15 @@ function matchText(match: KycAttribute['matches'][number]): string {
   return `${label}${score}${type}${signals}`;
 }
 
-function ScreeningResult({ result, photoSent }: { result: KycScreenResult; photoSent: boolean }) {
+function ScreeningResult({
+  result,
+  photoSent,
+  photo,
+}: {
+  result: KycScreenResult;
+  photoSent: boolean;
+  photo: File | null;
+}) {
   const { attributes, notes, alert } = result.result;
   const image = attributes.find((attribute) => attribute.attribute === 'image');
   const imageOff = photoSent && (image === undefined || image.status === 'not_screened');
@@ -326,6 +346,7 @@ function ScreeningResult({ result, photoSent }: { result: KycScreenResult; photo
           </li>
         ))}
       </Box>
+      <PhotoComparison image={image} photo={photo} />
       {notes.length > 0 && (
         <Box component="ul" sx={{ pl: 3, mt: 1, mb: 0 }} aria-label="Notes">
           {notes.map((note) => (
