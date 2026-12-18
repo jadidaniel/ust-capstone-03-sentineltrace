@@ -1,51 +1,75 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import type { KycApplicationResult, KycMeta } from '../api/kycApplications';
+import type { KycMeta, KycScreenResult } from '../api/kycApplications';
 import { stubApi } from '../test/mockApi';
 import { renderApp } from '../test/renderApp';
 
 const meta: KycMeta = {
-  document_types: ['passport', 'national_id', 'other'],
-  kyc_statuses: ['pending', 'verified', 'expired'],
-  attestation_statuses: ['verified', 'failed', 'not_checked'],
-  products: ['current_account', 'savings'],
-  channels: ['branch', 'online'],
   countries: [
     { code: 'GB', name: 'United Kingdom' },
     { code: 'IN', name: 'India' },
   ],
-  face_threshold_calibrated: false,
+  document_types: ['passport', 'pan_card', 'utility_bill', 'other'],
+  doc_rules: {
+    passport: { expiry: 'required_future', issuing_country: 'required' },
+    pan_card: { expiry: 'none', issuing_country: 'IN' },
+    utility_bill: { expiry: 'recent_3m', issuing_country: 'optional' },
+    other: { expiry: 'optional', issuing_country: 'optional' },
+  },
+  id_verification: ['not_checked', 'verified_out_of_band', 'failed'],
+  kyc_statuses: ['pending', 'verified', 'expired'],
 };
 
-const result: KycApplicationResult = {
-  id: '11111111-1111-4111-8111-111111111111',
-  status: 'screened',
-  alert: true,
-  alternate_identity: true,
-  risk_rating: 'high',
-  requires_human_decision: true,
-  mobile_masked: '+********3210',
-  screening: {
+const result: KycScreenResult = {
+  id: 'kyc-0123456789ab',
+  customer: { full_name: 'Priya Sample', mobile: '+********3210', document_type: 'other', id_verification: 'not_checked' },
+  result: {
+    alert: true,
     attributes: [
-      { attribute: 'name', triggers_alert: true, status: 'match', matches: [{ entity_id: 'WL-002', list_name: 'Desmond Argent Trading Co', score: 0.93 }], note: '' },
-      { attribute: 'image', triggers_alert: false, status: 'not_screened', matches: [], note: 'image screening is not configured' },
+      {
+        attribute: 'name',
+        triggers_alert: true,
+        status: 'match',
+        matches: [{ entity_id: 'WL-002', name: 'Desmond Argent Trading Co', score: 0.93, match_type: 'fuzzy', signals: ['token_order'] }],
+        note: '',
+      },
+      { attribute: 'image', triggers_alert: false, status: 'not_screened', matches: [], note: '' },
     ],
-    notes: [],
+    notes: ['Possible alternate identity.'],
   },
-  rating: {
-    rating: 'high',
-    score: 6,
-    factors: [{ factor: 'screening_outcome', value: 'sanctioned_list_hit', points: 4, forces_high: true }],
-  },
+  photo_stored: false,
+  decision: null,
 };
 
-const base = { 'GET /kyc/meta': meta };
+const base = { 'GET /onboarding/meta': meta };
 
 function fillName(value: string): void {
   fireEvent.change(screen.getByRole('textbox', { name: /Full name/ }), { target: { value } });
 }
 
+async function choose(label: string, option: string): Promise<void> {
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: label }));
+  fireEvent.click(await screen.findByRole('option', { name: option }));
+}
+
+function future(): string {
+  const date = new Date();
+  date.setFullYear(date.getFullYear() + 2);
+  return date.toISOString().slice(0, 10);
+}
+
 describe('KYC new customer screening', () => {
+  it('loads the dropdowns from /onboarding/meta', async () => {
+    const { calls } = stubApi(['Analyst'], base);
+    renderApp('/kyc/new');
+
+    const form = await screen.findByRole('form', { name: 'New customer screening' });
+    expect(calls.some((call) => call.method === 'GET' && call.path === '/onboarding/meta')).toBe(true);
+    fireEvent.mouseDown(within(form).getByRole('combobox', { name: 'Country' }));
+    expect(await screen.findByRole('option', { name: 'India (IN)' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'United Kingdom (GB)' })).toBeInTheDocument();
+  });
+
   it('has no field for a government ID number', async () => {
     stubApi(['Analyst'], base);
     renderApp('/kyc/new');
@@ -53,61 +77,131 @@ describe('KYC new customer screening', () => {
     const form = await screen.findByRole('form', { name: 'New customer screening' });
     const labels = Array.from(form.querySelectorAll('label')).map((label) => label.textContent ?? '');
 
-    expect(labels.length).toBeGreaterThan(5);
+    expect(labels.length).toBeGreaterThan(3);
     expect(labels.filter((label) => /aadhaar|\bpan\b|ssn|licen[cs]e number|passport number|id number/i.test(label))).toEqual([]);
     expect(within(form).queryByPlaceholderText(/number/i)).not.toBeInTheDocument();
   });
 
-  it('refuses an empty name without calling the API', async () => {
+  it('checks the name, mobile and passport rules before any request', async () => {
     const { calls } = stubApi(['Analyst'], base);
     renderApp('/kyc/new');
+    await screen.findByRole('form', { name: 'New customer screening' });
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Screen customer' }));
+    fillName('Priya 2nd');
+    fireEvent.change(screen.getByRole('textbox', { name: /Mobile/ }), { target: { value: '12345' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Screen customer' }));
 
-    expect(await screen.findByText('Enter the customer name.')).toBeInTheDocument();
+    expect(await screen.findByText('Full name must not contain digits.')).toBeInTheDocument();
+    expect(screen.getByText(/international format/)).toBeInTheDocument();
+    expect(screen.getByText('Select the issuing country of the passport.')).toBeInTheDocument();
+    expect(screen.getByText('Enter the expiry date of the passport.')).toBeInTheDocument();
     expect(calls.some((call) => call.method === 'POST')).toBe(false);
   });
 
-  it('posts the intake and shows the alert as a lead for a human, with the risk factors', async () => {
-    const { calls } = stubApi(['Analyst'], { ...base, 'POST /kyc/applications': [201, result] });
+  it('posts the intake as a form and shows the alert as a lead for a human', async () => {
+    const { calls } = stubApi(['Analyst'], { ...base, 'POST /onboarding/screen': [201, result] });
     renderApp('/kyc/new');
     await screen.findByRole('form', { name: 'New customer screening' });
 
     fillName('Priya Sample');
-    fireEvent.change(screen.getByRole('textbox', { name: /Aliases/ }), { target: { value: 'P. Sample\n\n' } });
+    await choose('Document type', 'Other');
     fireEvent.click(screen.getByRole('button', { name: 'Screen customer' }));
 
     const panel = await screen.findByRole('region', { name: 'Screening result' });
     expect(within(panel).getByText('Alert')).toBeInTheDocument();
-    expect(within(panel).getByText('Possible alternate identity')).toBeInTheDocument();
+    expect(within(panel).getByText(/Desmond Argent Trading Co 93%, Fuzzy \[token_order\]/)).toBeInTheDocument();
     expect(within(panel).getByText(/A Compliance Officer decides/)).toBeInTheDocument();
-    expect(within(panel).getByText(/Screening outcome: Sanctioned list hit \(4 points\)/)).toBeInTheDocument();
+    expect(within(panel).getByText('Possible alternate identity.')).toBeInTheDocument();
 
     const post = calls.find((call) => call.method === 'POST');
-    expect(post?.path).toBe('/kyc/applications');
+    expect(post?.path).toBe('/onboarding/screen');
     const body = post?.body as Record<string, unknown>;
     expect(body.full_name).toBe('Priya Sample');
-    expect(body.aliases).toEqual(['P. Sample']);
-    expect(body).not.toHaveProperty('photo_base64');
+    expect(body.id_verification).toBe('not_checked');
+    expect(body).not.toHaveProperty('photo');
     expect(Object.keys(body).filter((key) => /aadhaar|pan|ssn|passport_number|licen|id_number/i.test(key))).toEqual([]);
   });
 
-  it('shows a server field error next to the field and never the submitted value', async () => {
+  it('uploads the photo and says when face screening is off on the server', async () => {
+    const { calls } = stubApi(['Analyst'], { ...base, 'POST /onboarding/screen': [201, result] });
+    renderApp('/kyc/new');
+    await screen.findByRole('form', { name: 'New customer screening' });
+
+    fillName('Priya Sample');
+    await choose('Document type', 'Other');
+    const file = new File([new Uint8Array(500)], 'face.png', { type: 'image/png' });
+    fireEvent.change(screen.getByLabelText('Customer photo'), { target: { files: [file] } });
+    expect(await screen.findByText('face.png')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Screen customer' }));
+
+    expect(await screen.findByText(/was not face-screened/)).toBeInTheDocument();
+    const body = calls.find((call) => call.method === 'POST')?.body as Record<string, unknown>;
+    expect(body.photo).toBeInstanceOf(File);
+  });
+
+  it('rejects a photo that is too large or not an image, without calling the API', async () => {
+    const { calls } = stubApi(['Analyst'], base);
+    renderApp('/kyc/new');
+    await screen.findByRole('form', { name: 'New customer screening' });
+
+    const big = new File([new Uint8Array(2 * 1024 * 1024 + 1)], 'big.png', { type: 'image/png' });
+    fireEvent.change(screen.getByLabelText('Customer photo'), { target: { files: [big] } });
+    expect(await screen.findByText('The photo is larger than 2 MB.')).toBeInTheDocument();
+
+    const text = new File(['hello'], 'note.txt', { type: 'text/plain' });
+    fireEvent.change(screen.getByLabelText('Customer photo'), { target: { files: [text] } });
+    expect(await screen.findByText('The photo must be a PNG or JPEG image.')).toBeInTheDocument();
+    expect(calls.some((call) => call.method === 'POST')).toBe(false);
+  });
+
+  it('shows the server field errors (a 422 detail list) next to their fields, never the value', async () => {
     stubApi(['Analyst'], {
       ...base,
-      'POST /kyc/applications': [
+      'POST /onboarding/screen': [
         422,
-        { errors: [{ field: 'full_name', reason: 'full_name looks like it contains an ID number; ID numbers are not collected' }] },
+        {
+          detail: [
+            { field: 'address', reason: 'address looks like it contains an ID number; ID numbers are not collected' },
+            { field: 'photo', reason: 'photo is too blurred' },
+          ],
+        },
       ],
     });
     renderApp('/kyc/new');
     await screen.findByRole('form', { name: 'New customer screening' });
 
-    fillName('Priya ZZZ123');
+    fillName('Priya Sample');
+    await choose('Document type', 'Other');
     fireEvent.click(screen.getByRole('button', { name: 'Screen customer' }));
 
-    expect(await screen.findByText(/looks like it contains an ID number/)).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByRole('textbox', { name: /Full name/ })).toBeInvalid());
+    expect(await screen.findByText(/address looks like it contains an ID number/)).toBeInTheDocument();
+    expect(screen.getByText('photo is too blurred')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('textbox', { name: /Address/ })).toBeInvalid());
+  });
+
+  it('applies the document rule: a PAN card is issued in India and has no expiry', async () => {
+    stubApi(['Analyst'], base);
+    renderApp('/kyc/new');
+    await screen.findByRole('form', { name: 'New customer screening' });
+
+    await choose('Document type', 'Pan card');
+
+    await waitFor(() => expect(screen.getByLabelText('Document expiry')).toBeDisabled());
+    expect(screen.getByText('This document has no expiry date.')).toBeInTheDocument();
+  });
+
+  it('accepts a passport with a future expiry once an issuing country is chosen', async () => {
+    const { calls } = stubApi(['Analyst'], { ...base, 'POST /onboarding/screen': [201, result] });
+    renderApp('/kyc/new');
+    await screen.findByRole('form', { name: 'New customer screening' });
+
+    fillName('Priya Sample');
+    await choose('Issuing country', 'India (IN)');
+    fireEvent.change(screen.getByLabelText('Document expiry'), { target: { value: future() } });
+    fireEvent.click(screen.getByRole('button', { name: 'Screen customer' }));
+
+    await screen.findByRole('region', { name: 'Screening result' });
+    expect((calls.find((call) => call.method === 'POST')?.body as Record<string, string>).issuing_country).toBe('IN');
   });
 
   it('is reachable from the KYC list', async () => {

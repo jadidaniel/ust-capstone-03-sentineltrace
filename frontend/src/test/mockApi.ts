@@ -39,7 +39,13 @@ export function stubApi(roles: string[], routes: Record<string, RouteAnswer>) {
     const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const path = raw.replace(/^.*\/api\/v1/, '').replace(/\?.*$/, '');
     const method = (init?.method ?? 'GET').toUpperCase();
-    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+    // A multipart body is recorded as its fields (a file shows as its File object).
+    const body =
+      typeof init?.body === 'string'
+        ? JSON.parse(init.body)
+        : init?.body instanceof FormData
+          ? Object.fromEntries(init.body.entries())
+          : undefined;
     const authorization = new Headers(init?.headers).get('Authorization');
     calls.push({ method, path, body, authorization });
 

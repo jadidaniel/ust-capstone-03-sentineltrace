@@ -1,89 +1,62 @@
-import {
-  Alert,
-  Box,
-  Button,
-  Checkbox,
-  FormControlLabel,
-  MenuItem,
-  Paper,
-  TextField,
-  Typography,
-} from '@mui/material';
+import { Alert, Box, Button, MenuItem, Paper, TextField, Typography } from '@mui/material';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState, type ChangeEvent, type FormEvent } from 'react';
 import { ApiError } from '../api/client';
 import {
   kycApplications,
-  type KycApplicationCreate,
-  type KycApplicationResult,
+  type KycAttribute,
+  type KycFields,
+  type KycScreenResult,
 } from '../api/kycApplications';
 import { ErrorNotice, StatusChip } from '../components/Notice';
 import { usePageTitle } from '../components/usePageTitle';
+import {
+  checkPhotoFile,
+  checkPhotoSize,
+  documentLabel,
+  precheckOnboarding,
+  readImageSize,
+} from '../features/kycPrecheck';
 import { nice } from '../lib/format';
 import { SCREENS } from '../routes/screens';
 
-const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
-
-interface FormState {
-  full_name: string;
-  aliases: string;
-  address: string;
-  country: string;
-  mobile: string;
-  document_type: string;
-  issuing_country: string;
-  document_expiry: string;
-  kyc_status: string;
-  product: string;
-  channel: string;
-  pep_declared: boolean;
-}
-
-const EMPTY: FormState = {
+const EMPTY: KycFields = {
   full_name: '',
-  aliases: '',
+  mobile: '',
   address: '',
   country: '',
-  mobile: '',
   document_type: 'passport',
   issuing_country: '',
   document_expiry: '',
   kyc_status: 'pending',
-  product: 'current_account',
-  channel: 'branch',
-  pep_declared: false,
+  id_verification: 'not_checked',
 };
 
-function toBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const text = typeof reader.result === 'string' ? reader.result : '';
-      resolve(text.slice(text.indexOf(',') + 1));
-    };
-    reader.onerror = () => reject(new Error('read failed'));
-    reader.readAsDataURL(file);
-  });
-}
+const EXPIRY_HELP: Record<string, string> = {
+  none: 'This document has no expiry date.',
+  required_future: 'Required: a date after today.',
+  recent_3m: 'Enter the bill date (within the last 3 months).',
+  optional: 'Optional.',
+};
 
-function ratingTone(rating: string | null): 'danger' | 'warn' | 'ok' | 'neutral' {
-  if (rating === 'high') return 'danger';
-  if (rating === 'medium') return 'warn';
-  if (rating === 'low') return 'ok';
-  return 'neutral';
+function statusTone(attribute: KycAttribute): 'danger' | 'warn' | 'ok' | 'neutral' {
+  if (attribute.triggers_alert) return 'danger';
+  if (attribute.status === 'clear') return 'ok';
+  if (attribute.status === 'not_screened') return 'neutral';
+  return 'warn';
 }
 
 export function KycNewPage() {
   usePageTitle(SCREENS.kycNew.title);
-  const [form, setForm] = useState<FormState>(EMPTY);
+  const [form, setForm] = useState<KycFields>(EMPTY);
   const [photo, setPhoto] = useState<File | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
 
-  const meta = useQuery({ queryKey: ['kyc', 'meta'], queryFn: kycApplications.meta, staleTime: Infinity });
-  const submit = useMutation<KycApplicationResult, unknown, KycApplicationCreate>({
-    mutationFn: kycApplications.create,
+  const meta = useQuery({ queryKey: ['onboarding', 'meta'], queryFn: kycApplications.meta, staleTime: Infinity });
+  const submit = useMutation<KycScreenResult, unknown, { fields: KycFields; photo: File | null }>({
+    mutationFn: ({ fields, photo: file }) => kycApplications.screen(fields, file),
   });
 
   const serverErrors: Record<string, string> = {};
@@ -91,56 +64,63 @@ export function KycNewPage() {
     for (const item of submit.error.fieldErrors) serverErrors[item.field] = item.reason;
   }
   const fieldError = (name: string): string | undefined => clientErrors[name] ?? serverErrors[name];
-  const unplacedError = submit.error instanceof ApiError && submit.error.fieldErrors.length > 0 ? null : submit.error;
+  const placed = submit.error instanceof ApiError && submit.error.fieldErrors.length > 0;
+
+  const rule = meta.data?.doc_rules[form.document_type];
+  const countries = meta.data?.countries ?? [];
 
   const set =
-    (name: keyof FormState) =>
+    (name: keyof KycFields) =>
     (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>): void => {
       setForm((current) => ({ ...current, [name]: event.target.value }));
+      setClientErrors((current) => {
+        const next = { ...current };
+        delete next[name];
+        return next;
+      });
     };
 
-  const onPhoto = (event: ChangeEvent<HTMLInputElement>): void => {
+  const onDocumentType = (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>): void => {
+    const next = meta.data?.doc_rules[event.target.value];
+    setForm((current) => ({
+      ...current,
+      document_type: event.target.value,
+      // A fixed issuing country follows the document; no expiry applies to a document that has none.
+      issuing_country:
+        next !== undefined && next.issuing_country.length === 2 ? next.issuing_country : current.issuing_country,
+      document_expiry: next?.expiry === 'none' ? '' : current.document_expiry,
+    }));
+    setClientErrors({});
+  };
+
+  const onPhoto = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
     const file = event.target.files?.[0] ?? null;
+    setPhoto(null);
     setPhotoError(null);
-    if (file !== null && file.size > MAX_PHOTO_BYTES) {
-      setPhoto(null);
-      setPhotoError('The photo is larger than 2 MB.');
+    if (file === null) return;
+    const fileProblem = checkPhotoFile(file);
+    if (fileProblem !== '') {
+      setPhotoError(fileProblem);
+      return;
+    }
+    const size = await readImageSize(file);
+    const sizeProblem = size === null ? '' : checkPhotoSize(size.width, size.height);
+    if (sizeProblem !== '') {
+      setPhotoError(sizeProblem);
       return;
     }
     setPhoto(file);
   };
 
-  const onSubmit = async (event: FormEvent): Promise<void> => {
+  const onSubmit = (event: FormEvent): void => {
     event.preventDefault();
-    const problems: Record<string, string> = {};
-    if (form.full_name.trim().length < 2) problems.full_name = 'Enter the customer name.';
+    const problems = precheckOnboarding(form, rule);
     setClientErrors(problems);
-    if (Object.keys(problems).length > 0) return;
-
-    const aliases = form.aliases
-      .split('\n')
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0);
-    const body: KycApplicationCreate = {
-      full_name: form.full_name,
-      aliases,
-      address: form.address,
-      country: form.country,
-      mobile: form.mobile,
-      document_type: form.document_type,
-      issuing_country: form.issuing_country,
-      document_expiry: form.document_expiry,
-      kyc_status: form.kyc_status,
-      product: form.product,
-      channel: form.channel,
-      pep_declared: form.pep_declared,
-    };
-    if (photo !== null) body.photo_base64 = await toBase64(photo);
-    submit.mutate(body);
+    if (Object.keys(problems).length > 0 || photoError !== null) return;
+    submit.mutate({ fields: form, photo });
   };
 
   const result = submit.data;
-  const countries = meta.data?.countries ?? [];
 
   return (
     <Box component="section" aria-labelledby="page-title">
@@ -154,7 +134,7 @@ export function KycNewPage() {
       </Typography>
 
       <ErrorNotice error={meta.error} />
-      <ErrorNotice error={unplacedError} />
+      <ErrorNotice error={placed ? null : submit.error} />
 
       <Paper variant="outlined" sx={{ p: 2, mb: 3 }}>
         <Box component="form" onSubmit={onSubmit} noValidate aria-label="New customer screening">
@@ -167,15 +147,6 @@ export function KycNewPage() {
               error={fieldError('full_name') !== undefined}
               helperText={fieldError('full_name')}
               slotProps={{ htmlInput: { maxLength: 100 } }}
-            />
-            <TextField
-              label="Aliases (one per line)"
-              multiline
-              minRows={2}
-              value={form.aliases}
-              onChange={set('aliases')}
-              error={fieldError('aliases') !== undefined}
-              helperText={fieldError('aliases')}
             />
             <TextField
               label="Address"
@@ -191,12 +162,12 @@ export function KycNewPage() {
               value={form.country}
               onChange={set('country')}
               error={fieldError('country') !== undefined}
-              helperText={fieldError('country')}
+              helperText={fieldError('country') ?? (meta.isPending ? 'Loading countries...' : undefined)}
             >
               <MenuItem value="">Not given</MenuItem>
               {countries.map((country) => (
                 <MenuItem key={country.code} value={country.code}>
-                  {country.name}
+                  {country.name} ({country.code})
                 </MenuItem>
               ))}
             </TextField>
@@ -211,7 +182,7 @@ export function KycNewPage() {
               select
               label="Document type"
               value={form.document_type}
-              onChange={set('document_type')}
+              onChange={onDocumentType}
               error={fieldError('document_type') !== undefined}
               helperText={fieldError('document_type')}
             >
@@ -227,22 +198,28 @@ export function KycNewPage() {
               value={form.issuing_country}
               onChange={set('issuing_country')}
               error={fieldError('issuing_country') !== undefined}
-              helperText={fieldError('issuing_country')}
+              helperText={
+                fieldError('issuing_country') ??
+                (rule?.issuing_country === 'required'
+                  ? `Required for a ${documentLabel(form.document_type)}.`
+                  : undefined)
+              }
             >
               <MenuItem value="">Not given</MenuItem>
               {countries.map((country) => (
                 <MenuItem key={country.code} value={country.code}>
-                  {country.name}
+                  {country.name} ({country.code})
                 </MenuItem>
               ))}
             </TextField>
             <TextField
-              label="Document expiry"
+              label={rule?.expiry === 'recent_3m' ? 'Bill date' : 'Document expiry'}
               type="date"
               value={form.document_expiry}
               onChange={set('document_expiry')}
+              disabled={rule?.expiry === 'none'}
               error={fieldError('document_expiry') !== undefined}
-              helperText={fieldError('document_expiry')}
+              helperText={fieldError('document_expiry') ?? EXPIRY_HELP[rule?.expiry ?? 'optional']}
               slotProps={{ inputLabel: { shrink: true } }}
             />
             <TextField
@@ -261,27 +238,13 @@ export function KycNewPage() {
             </TextField>
             <TextField
               select
-              label="Product"
-              value={form.product}
-              onChange={set('product')}
-              error={fieldError('product') !== undefined}
-              helperText={fieldError('product')}
+              label="ID verification (attestation)"
+              value={form.id_verification}
+              onChange={set('id_verification')}
+              error={fieldError('id_verification') !== undefined}
+              helperText={fieldError('id_verification') ?? 'Whether the document was checked outside this system.'}
             >
-              {(meta.data?.products ?? [form.product]).map((value) => (
-                <MenuItem key={value} value={value}>
-                  {nice(value)}
-                </MenuItem>
-              ))}
-            </TextField>
-            <TextField
-              select
-              label="Channel"
-              value={form.channel}
-              onChange={set('channel')}
-              error={fieldError('channel') !== undefined}
-              helperText={fieldError('channel')}
-            >
-              {(meta.data?.channels ?? [form.channel]).map((value) => (
+              {(meta.data?.id_verification ?? [form.id_verification]).map((value) => (
                 <MenuItem key={value} value={value}>
                   {nice(value)}
                 </MenuItem>
@@ -289,21 +252,16 @@ export function KycNewPage() {
             </TextField>
           </Box>
 
-          <FormControlLabel
-            sx={{ mt: 1 }}
-            control={
-              <Checkbox
-                checked={form.pep_declared}
-                onChange={(event) => setForm((current) => ({ ...current, pep_declared: event.target.checked }))}
-              />
-            }
-            label="Customer declares a politically exposed person (PEP) connection"
-          />
-
-          <Box sx={{ mt: 1 }}>
+          <Box sx={{ mt: 2 }}>
             <Button component="label" variant="outlined" size="small">
               Choose photo (optional)
-              <input type="file" hidden accept="image/png,image/jpeg" onChange={onPhoto} aria-label="Customer photo" />
+              <input
+                type="file"
+                hidden
+                accept="image/png,image/jpeg"
+                onChange={(event) => void onPhoto(event)}
+                aria-label="Customer photo"
+              />
             </Button>
             <Typography component="span" sx={{ ml: 1 }} color="text.secondary">
               {photo ? photo.name : 'No photo chosen'}
@@ -314,8 +272,7 @@ export function KycNewPage() {
               </Typography>
             )}
             <Typography variant="body2" color="text.secondary">
-              Face matching is a triage signal for a person to review. Its threshold is not yet calibrated
-              {meta.data?.face_threshold_calibrated === false ? ' (flagged by the server)' : ''}.
+              Face matching is a triage signal for a person to review. Its threshold is not yet calibrated.
             </Typography>
           </Box>
 
@@ -325,47 +282,55 @@ export function KycNewPage() {
         </Box>
       </Paper>
 
-      {result && <ScreeningResult result={result} />}
+      {result && <ScreeningResult result={result} photoSent={photo !== null} />}
     </Box>
   );
 }
 
-function ScreeningResult({ result }: { result: KycApplicationResult }) {
-  const attributes = result.screening.attributes ?? [];
+function matchText(match: KycAttribute['matches'][number]): string {
+  const label = match.name ?? match.entity_id ?? 'match';
+  const score = typeof match.score === 'number' ? ` ${Math.round(match.score * 100)}%` : '';
+  const type = match.match_type ? `, ${nice(match.match_type)}` : '';
+  const signals = Array.isArray(match.signals) && match.signals.length > 0 ? ` [${match.signals.join(', ')}]` : '';
+  return `${label}${score}${type}${signals}`;
+}
+
+function ScreeningResult({ result, photoSent }: { result: KycScreenResult; photoSent: boolean }) {
+  const { attributes, notes, alert } = result.result;
+  const image = attributes.find((attribute) => attribute.attribute === 'image');
+  const imageOff = photoSent && (image === undefined || image.status === 'not_screened');
   return (
     <Paper variant="outlined" sx={{ p: 2 }} component="section" aria-label="Screening result">
       <Typography variant="h2" sx={{ fontSize: '1.25rem', mb: 1 }}>
         Screening result
       </Typography>
       <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mb: 2 }}>
-        <StatusChip label={result.alert ? 'Alert' : 'No alert'} tone={result.alert ? 'danger' : 'ok'} />
-        <StatusChip label={`Risk: ${nice(result.risk_rating ?? 'not rated')}`} tone={ratingTone(result.risk_rating)} />
-        {result.alternate_identity && <StatusChip label="Possible alternate identity" tone="warn" />}
-        <StatusChip label={nice(result.status)} tone="neutral" />
+        <StatusChip label={alert ? 'Alert' : 'No alert'} tone={alert ? 'danger' : 'ok'} />
       </Box>
       <Alert severity="info" sx={{ mb: 2 }}>
-        A Compliance Officer decides. High-risk customers need a second officer to confirm a clear.
+        A Compliance Officer decides. Nothing was cleared, rejected or frozen.
       </Alert>
+      {imageOff && (
+        <Alert severity="warning" sx={{ mb: 2 }}>
+          The photo passed the quality checks but was not face-screened: image screening is turned off on this
+          server.
+        </Alert>
+      )}
       <Box component="ul" sx={{ pl: 3, m: 0 }} aria-label="Attribute results">
         {attributes.map((attribute) => (
           <li key={attribute.attribute}>
-            <strong>{nice(attribute.attribute)}</strong>: {nice(attribute.status)}
-            {attribute.matches.length > 0 &&
-              ` (${attribute.matches.map((m) => `${m.list_name ?? m.entity_id} ${Math.round((m.score ?? 0) * 100)}%`).join(', ')})`}
+            <strong>{nice(attribute.attribute)}</strong>{' '}
+            <StatusChip label={nice(attribute.status)} tone={statusTone(attribute)} />
+            {attribute.matches.length > 0 && <> {attribute.matches.map(matchText).join('; ')}</>}
             {attribute.note ? ` - ${attribute.note}` : ''}
           </li>
         ))}
       </Box>
-      {result.rating && (
-        <Box sx={{ mt: 2 }}>
-          <Typography variant="subtitle2">Risk factors (score {result.rating.score})</Typography>
-          <Box component="ul" sx={{ pl: 3, m: 0 }} aria-label="Risk factors">
-            {result.rating.factors.map((factor) => (
-              <li key={`${factor.factor}-${factor.value}`}>
-                {nice(factor.factor)}: {nice(factor.value)} ({factor.points} points)
-              </li>
-            ))}
-          </Box>
+      {notes.length > 0 && (
+        <Box component="ul" sx={{ pl: 3, mt: 1, mb: 0 }} aria-label="Notes">
+          {notes.map((note) => (
+            <li key={note}>{note}</li>
+          ))}
         </Box>
       )}
       <Typography sx={{ mt: 2 }}>

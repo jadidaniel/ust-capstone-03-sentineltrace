@@ -57,7 +57,12 @@ async function errorBody(
   try {
     const body: unknown = await response.json();
     const detail = (body as { detail?: unknown } | null)?.detail;
-    return { detail: typeof detail === 'string' ? detail : undefined, fieldErrors: fieldErrorsOf(body) };
+    // The capstone API reports a 422 as `detail: [{field, reason}]`; the production API as `errors`.
+    const listed = Array.isArray(detail) ? fieldErrorsOf({ errors: detail }) : [];
+    return {
+      detail: typeof detail === 'string' ? detail : undefined,
+      fieldErrors: listed.length > 0 ? listed : fieldErrorsOf(body),
+    };
   } catch {
     return { detail: undefined, fieldErrors: [] };
   }

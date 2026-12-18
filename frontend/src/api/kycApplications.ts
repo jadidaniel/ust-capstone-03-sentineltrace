@@ -1,41 +1,28 @@
-// Typed calls for the production KYC onboarding API (backend/app/modules/kyc/api).
-// There is no field for a government ID number, here or in the API (ADR-006). The photo, when one
-// is chosen, is sent once for screening and is not stored by the server.
+// Typed calls for customer onboarding screening. They use the API the demo sign-in talks to
+// (`/onboarding/meta` and `/onboarding/screen`, app/api.py). There is no field for a government ID
+// number, here or in the API (ADR-006). The photo is sent once for screening.
 import { apiRequest } from './client';
 
-export interface KycMeta {
-  document_types: string[];
-  kyc_statuses: string[];
-  attestation_statuses: string[];
-  products: string[];
-  channels: string[];
-  countries: { code: string; name: string }[];
-  face_threshold_calibrated: boolean;
+export interface DocRule {
+  expiry: string; // none | required_future | recent_3m | optional
+  issuing_country: string; // a fixed country code | required | optional
 }
 
-export interface KycApplicationCreate {
-  full_name: string;
-  aliases: string[];
-  address: string;
-  country: string;
-  mobile: string;
-  document_type: string;
-  issuing_country: string;
-  document_expiry: string;
-  kyc_status: string;
-  product: string;
-  channel: string;
-  pep_declared: boolean;
-  photo_base64?: string;
+export interface KycMeta {
+  countries: { code: string; name: string }[];
+  document_types: string[];
+  doc_rules: Record<string, DocRule>;
+  id_verification: string[];
+  kyc_statuses: string[];
 }
 
 export interface KycMatch {
-  entity_id: string;
-  list_name?: string;
-  list_status?: string;
+  entity_id?: string;
+  name?: string;
   score?: number;
   match_type?: string;
-  queried_as?: string;
+  signals?: string[];
+  [key: string]: unknown;
 }
 
 export interface KycAttribute {
@@ -46,31 +33,34 @@ export interface KycAttribute {
   note: string;
 }
 
-export interface KycFactor {
-  factor: string;
-  value: string;
-  points: number;
-  forces_high: boolean;
+export interface KycScreenResult {
+  id: string;
+  customer: { full_name: string; mobile: string; document_type: string; id_verification: string };
+  result: { alert: boolean; attributes: KycAttribute[]; notes: string[] };
+  photo_stored: boolean;
+  decision: unknown;
 }
 
-export interface KycApplicationResult {
-  id: string;
-  status: string;
-  alert: boolean;
-  alternate_identity: boolean;
-  risk_rating: string | null;
-  requires_human_decision: boolean;
-  mobile_masked: string;
-  screening: { attributes?: KycAttribute[]; notes?: string[] };
-  rating: { rating: string; score: number; factors: KycFactor[] } | null;
-}
+/** The form fields the server takes. Each one is sent as a multipart form field. */
+export type KycFields = Record<
+  | 'full_name'
+  | 'mobile'
+  | 'address'
+  | 'country'
+  | 'document_type'
+  | 'issuing_country'
+  | 'document_expiry'
+  | 'kyc_status'
+  | 'id_verification',
+  string
+>;
 
 export const kycApplications = {
-  meta: () => apiRequest<KycMeta>('/kyc/meta'),
-  create: (body: KycApplicationCreate) =>
-    apiRequest<KycApplicationResult>('/kyc/applications', {
-      method: 'POST',
-      body: JSON.stringify(body),
-      headers: { 'Content-Type': 'application/json' },
-    }),
+  meta: () => apiRequest<KycMeta>('/onboarding/meta'),
+  screen: (fields: KycFields, photo: File | null) => {
+    const body = new FormData();
+    for (const [name, value] of Object.entries(fields)) body.append(name, value);
+    if (photo !== null) body.append('photo', photo, photo.name);
+    return apiRequest<KycScreenResult>('/onboarding/screen', { method: 'POST', body });
+  },
 };
