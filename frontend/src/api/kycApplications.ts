@@ -41,6 +41,17 @@ export interface KycScreenResult {
   decision: unknown;
 }
 
+export type KycDecisionValue = 'clear' | 'escalate';
+
+export interface KycDecision {
+  decision: KycDecisionValue;
+  by: string;
+  reason: string;
+}
+
+/** One stored screening, as GET /onboarding/{id} returns it: the screen result plus any officer decision. */
+export type KycCase = Omit<KycScreenResult, 'decision'> & { decision: KycDecision | null };
+
 /** The form fields the server takes. Each one is sent as a multipart form field. */
 export type KycFields = Record<
   | 'full_name'
@@ -63,4 +74,12 @@ export const kycApplications = {
     if (photo !== null) body.append('photo', photo, photo.name);
     return apiRequest<KycScreenResult>('/onboarding/screen', { method: 'POST', body });
   },
+  get: (id: string) => apiRequest<KycCase>(`/onboarding/${encodeURIComponent(id)}`),
+  decide: (id: string, decision: KycDecisionValue, reason: string) =>
+    apiRequest<KycCase>(`/onboarding/${encodeURIComponent(id)}/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision, reason }),
+    }),
+  erase: (id: string) => apiRequest<void>(`/onboarding/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 };

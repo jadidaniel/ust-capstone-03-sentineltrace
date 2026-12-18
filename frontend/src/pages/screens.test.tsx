@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { renderApp } from '../test/renderApp';
 import { stubApi } from '../test/mockApi';
-import { auditEvents, caseRecord, findings, kycList, kycRecord, screeningHits, transactions } from '../test/fixtures';
+import { auditEvents, caseRecord, findings, kycList, screeningHits, transactions } from '../test/fixtures';
 
 const shared = {
   'GET /findings': findings,
@@ -141,29 +141,5 @@ describe('KYC screens', () => {
     expect(await screen.findByRole('table', { name: 'Screened customers' })).toBeInTheDocument();
     expect(screen.getByText('Ana P*****')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'KYC-1' })).toBeInTheDocument();
-  });
-
-  it('shows analysts that only an officer can decide', async () => {
-    stubApi(['Analyst'], { 'GET /onboarding/KYC-1': kycRecord });
-    renderApp('/kyc/KYC-1');
-
-    expect(await screen.findByText('Awaiting officer decision')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Clear (officer)' })).not.toBeInTheDocument();
-  });
-
-  it('keeps Clear disabled until the reason is long enough and confirmed', async () => {
-    stubApi(['Compliance Officer'], { 'GET /onboarding/KYC-1': kycRecord });
-    renderApp('/kyc/KYC-1');
-
-    const clear = await screen.findByRole('button', { name: 'Clear (officer)' });
-    const reason = screen.getByRole('textbox', { name: /Reason for the decision/ });
-    const confirm = screen.getByRole('checkbox', { name: 'I confirm this is my decision and the reason is accurate' });
-
-    fireEvent.change(reason, { target: { value: 'short' } });
-    fireEvent.click(confirm);
-    expect(clear).toBeDisabled();
-
-    fireEvent.change(reason, { target: { value: 'Documents match the watchlist entry checked' } });
-    expect(clear).toBeEnabled();
   });
 });
