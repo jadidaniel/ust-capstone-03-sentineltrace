@@ -2,6 +2,7 @@
 // (`/onboarding/meta` and `/onboarding/screen`, app/api.py). There is no field for a government ID
 // number, here or in the API (ADR-006). The photo is sent once for screening.
 import { apiRequest } from './client';
+import type { KycList } from './types';
 
 export interface DocRule {
   expiry: string; // none | required_future | recent_3m | optional
@@ -55,7 +56,20 @@ export type KycFields = Record<
   string
 >;
 
+export interface KycListFilters {
+  alert?: boolean;
+  decision?: 'pending' | 'clear' | 'escalate';
+}
+
 export const kycApplications = {
+  /** Screening history, newest first. GET /onboarding?alert=&decision= */
+  list: (filters: KycListFilters = {}) => {
+    const params = new URLSearchParams();
+    if (filters.alert !== undefined) params.set('alert', String(filters.alert));
+    if (filters.decision) params.set('decision', filters.decision);
+    const query = params.toString();
+    return apiRequest<KycList>(`/onboarding${query ? `?${query}` : ''}`);
+  },
   meta: () => apiRequest<KycMeta>('/onboarding/meta'),
   screen: (fields: KycFields, photo: File | null) => {
     const body = new FormData();
