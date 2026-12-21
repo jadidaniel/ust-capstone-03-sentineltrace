@@ -1,6 +1,6 @@
 # ADR-004: Job queue: Celery on Redis with a Postgres outbox
 
-Status: Proposed (default; confirm at the start of MVP-0 sprint 1) · Date: 2026-12-16
+Status: Accepted (Celery on Redis confirmed by the user, 2026-12-18; the [verify] items in the decision brief still need a short spike during implementation) · Date: 2026-12-16
 
 ## Context
 SAR drafting takes 100 to 120 seconds on the fallback model and can take longer under load. Batch ingestion and detection run for minutes. These must not block requests, and a worker that dies mid-job must not lose the job. Events that change state must reach the queue exactly when the state changes.

@@ -1,9 +1,19 @@
-# ADR-005: Deployment platform (open)
+# ADR-005: Deployment platform (partly decided)
 
-Status: **Open**. Decide before MVP-1 staging (planned for the start of MVP-1 sprint 1) · Date opened: 2026-12-16
+Status: **Partly decided** 2026-12-18. Product packaging is decided (below). Our own demo, CI and internal-pilot environment is still **open**; decide in S0.5 · Date opened: 2026-12-16
 
 ## Context
 The sponsor has not chosen a platform. The choice depends on data-residency rules, the bank's existing cloud agreements and contracts, the model provider route, and the team's skills. The prototype's Docker Compose file is a reference for controls and has never run on a Docker host, so it does not decide this.
+
+## Decision 2026-12-18: the product ships as a portable package
+From the product decisions in `PRODUCT_PLAN.md` (decision 5: customer VPC or on-premises by default):
+- SentinelTrace is installed **in the customer's environment** (their cloud account or data centre), not hosted by us, for regulated banks and NBFCs.
+- The release artefact is one package: signed images, the Helm chart, and a Docker Compose variant for small single-node installs (NFR-15).
+- The package must run on each of the three options below without code change. Provider-specific pieces (database operator, secrets driver, object store, IdP) sit behind configuration.
+- An **air-gapped mode** is supported: no outbound route, self-hosted model only (ADR-008).
+- Managed single-tenant SaaS is a later option for fintechs and does not change the package.
+
+What stays open: where **we** run demos, CI install tests and the internal pilot. Use the evaluation below for that choice, with lighter weight on residency (synthetic data only).
 
 ## What is already fixed (independent of the platform)
 - Kubernetes-compatible workloads, with Pod Security "restricted".
@@ -37,6 +47,8 @@ The platform-neutral mapping is in `ARCHITECTURE.md` section 8.
 
 Evaluation material for step 2: [005-platform-evaluation.md](005-platform-evaluation.md).
 
-## Consequences until decided
-- The team builds and tests on a local Kubernetes cluster and on Compose for development only.
+## Consequences
+- CI installs the package on a local Kubernetes cluster and on Compose for every release candidate, so portability is tested continuously.
+- Each customer install needs a short platform fit check (Kubernetes version, PostgreSQL with `pgvector`, object lock, IdP, GPU if self-hosted primary).
+- The team builds and tests on a local Kubernetes cluster and on Compose for development only, until our own environment is chosen.
 - No real data goes to any environment until the decision and the pre-production readiness list (`DEPLOYMENT.md` section 13) are complete.

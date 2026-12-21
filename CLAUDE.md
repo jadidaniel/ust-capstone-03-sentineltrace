@@ -9,8 +9,9 @@ These rules are strict and apply to all code, tests, logs, and commits in this r
 - Redact sensitive fields before any logging, error message, or LLM prompt.
 
 ## 2. LLM calls
-- All LLM calls MUST go through `app/llm_router.py`. Never call `anthropic`, `httpx` to an LLM endpoint, or Ollama directly from other modules.
-- Router policy: Claude (Anthropic) is the primary provider; Ollama is the fallback when Claude fails or is unavailable.
+- All LLM calls MUST go through `app/llm_router.py` (production stack: `backend/app/modules/ai_gateway/`). Never call `anthropic`, `httpx` to an LLM endpoint, or Ollama directly from other modules.
+- Router policy (default): Claude (Anthropic) is the primary provider; Ollama / the self-hosted model is the fallback when Claude fails or is unavailable.
+- Exception (ADR-008, proposed, not yet implemented): a customer install may set the self-hosted model as primary with no external model route. It is a per-install setting only, never per request, and guardrails, masking, grounding and audit stay identical. Do not add this switch outside ADR-008's design.
 - Guardrails in `app/guardrails/` must run on inputs and outputs of every LLM call.
 
 ## 3. Testing and commits

@@ -1,12 +1,22 @@
 # SentinelTrace Production PRD v2.0
 
-Version 2.1 · 2026-12-17 (adds guidance retrieval, FR-RAG) · Status: draft for review · Successor for production scope to `docs/PRD.md` v1.1 (which stays as the capstone record).
+Version 2.2 · 2026-12-18 (product direction from `PRODUCT_PLAN.md`: overlay copilot, alert triage, closure notes, outcome metrics, India first, network intelligence, per-customer model hosting) · Earlier: 2.1 added guidance retrieval (FR-RAG) · Status: draft for review · Successor for production scope to `docs/PRD.md` v1.1 (which stays as the capstone record).
 
 Written for: product owner, compliance reviewers and engineering leads.
 
 ## 1. Purpose of this revamp
 
 The capstone prototype proved the core loop: detect suspicious activity, screen counterparties and customers, draft a grounded SAR narrative, and require a Compliance Officer to approve it. It is still a demo. Its cases and onboarding records live in memory, its sign-in uses a mock issuer, it loads 50 synthetic transactions from CSV, every model call blocks the request, and nothing runs as a background job.
+
+### 1.1 Product direction (v2.2)
+
+The product decisions of 2026-12-17 are recorded in `PRODUCT_PLAN.md` section 9. In short:
+- **Overlay copilot:** SentinelTrace sits on top of the institution's existing monitoring and screening tools. It takes their alerts in, triages them, assembles the evidence and drafts a grounded closure note or SAR for a human to approve. Our own typology rules remain as an optional Starter Rules pack for institutions without a monitoring tool.
+- **First market:** mid-size Indian banks and NBFCs (RBI, FIU-IND, DPDP). Jurisdiction rules (reporting thresholds, currency, export format, retention) are configuration, India first.
+- **Lead feature:** alert triage with reason codes plus closure-note drafting, because most alerts end with no SAR. SAR drafting stays.
+- **Deployment:** a portable package installed in the customer's VPC or data centre (ADR-005).
+- **Model hosting:** chosen per customer: Claude through an approved route by default, or the self-hosted model as primary where external calls are not allowed (ADR-008).
+- **Release order:** MVP-0, MVP-1, internal pilot, MVP-N (network intelligence) alongside an external design-partner pilot, then MVP-2 and MVP-3.
 
 This PRD defines the production product: its MVPs, its functional and non-functional requirements, and the rules any build must meet. The technical design is in `ARCHITECTURE.md` and `TECH_SPEC.md`. The release gates are in `TEST_STRATEGY.md`, and the release path is in `DEPLOYMENT.md`.
 
@@ -31,13 +41,14 @@ Note on terms: in this document "PAN" means a payment card number (Primary Accou
 | Admin | Platform or compliance administrator | Users, assignments, thresholds and list sources (with four-eyes activation), retention settings, feature flags | See case narratives unless also an investigator |
 | Auditor | Internal audit (read only) | Search and export audit events and case trails | Change any record |
 | Platform Operator | DevOps / SRE | Health, guardrail status, queue and job metrics | See customer-level or narrative data |
-| Model Risk Validator | MRM team (MVP-3) | Read evaluation results, model and prompt registry | Change prompts or models |
+| QA Reviewer | Investigation quality assurance | Review sampled closed cases against a checklist; record QA outcome and feedback | Change a case outcome or approve a draft |
+| Model Risk Validator | MRM team (MVP-1 for the triage model, MVP-3 for the registry) | Read evaluation results, model and prompt registry | Change prompts or models |
 
 Role changes come from the IdP group mapping, never from a request body.
 
 ## 4. MVP definitions
 
-Each MVP is shippable on its own and has exit criteria. The order is MVP-0, then MVP-1, then MVP-2. MVP-3 starts once MVP-1 is in production.
+Each MVP is shippable on its own and has exit criteria. The release order is MVP-0, MVP-1, then MVP-N (network intelligence) alongside the external pilot, then MVP-2 and MVP-3. MVP-2 keeps its number because much of its backend already exists (`backend/app/modules/kyc/`); only its release moves later.
 
 ### MVP-0: Production foundation
 
@@ -60,15 +71,21 @@ Each MVP is shippable on its own and has exit criteria. The order is MVP-0, then
 - The guardrail test gate (`tests/test_guardrails_24.py`, re-pointed to the new stack) passes.
 - The image is deployed from CI to a non-production cluster by the pipeline alone.
 
-### MVP-1: Alert-to-SAR investigation
+### MVP-1: Investigation copilot (alert to closure or SAR)
 
-**Goal:** an analyst can take an alert from ingestion to an approved, internally filed SAR record, with a full audit trail.
+**Goal:** an analyst takes an alert from the institution's own monitoring tool (or from the Starter Rules), sees it ranked with reasons, and closes it with an approved closure note or an approved, internally filed SAR record, with a full audit trail and outcome metrics.
 
-**Users:** Analyst, Senior Investigator, Compliance Officer, Auditor, Admin.
+**Users:** Analyst, Senior Investigator, Compliance Officer, QA Reviewer, Auditor, Admin, Model Risk Validator (triage model).
 
-**Included:** batch and REST ingestion; the typology rules engine as versioned configuration; the alert queue and case workflow with assignment, SLA timers and four-eyes; sanctions and PEP screening against versioned lists with dispositions; asynchronous 5Ws SAR drafting with grounding; guidance retrieval (RAG) over a public regulatory corpus, with a retrieval-only guidance panel (FR-RAG-01 to FR-RAG-09); officer edit versions; approval; PDF and JSON export; the tamper-evident audit chain and auditor search; retention policies and legal hold.
+**Included:** alert intake adapter for external tools (FR-TRI-01); triage score with reason codes (FR-TRI-02); closure-note drafting with the same grounding gate (FR-TRI-03); entity 360 case summary (FR-TRI-04); QA sampling (FR-TRI-05); outcome metrics dashboard (FR-OUT-01 to FR-OUT-03); jurisdiction configuration with India as the first profile (FR-ADM-06); a synthetic Indian data generator for development, evaluation and the internal pilot (FR-OUT-04); batch and REST ingestion; the typology rules engine as versioned configuration; the alert queue and case workflow with assignment, SLA timers and four-eyes; sanctions and PEP screening against versioned lists with dispositions; asynchronous 5Ws SAR drafting with grounding; guidance retrieval (RAG) over a public regulatory corpus, with a retrieval-only guidance panel (FR-RAG-01 to FR-RAG-09); officer edit versions; approval; PDF and JSON export; the tamper-evident audit chain and auditor search; retention policies and legal hold.
 
 **Exit criteria:**
+- Alerts from a generic external file (CSV or JSON in the published alert schema) load with their transactions; a file that breaks the schema is rejected with field names and row numbers only.
+- Every alert shows a triage score and at least one reason code; no route or job closes an alert without an analyst (negative test).
+- Closure notes pass the same grounding gate as SARs: 0 fabricated transaction IDs, amounts or timestamps across the closure-note golden set.
+- The triage model has a validation pack (reason codes, stability, bias checks on synthetic data) signed by the Model Risk Validator role before it ranks a live queue.
+- The outcome dashboard shows time-to-close, alerts per analyst per day, triage precision, QA pass rate and officer edit distance, and the figures match the audit data on a sample.
+- With the India profile active, amounts show in INR and the grounding gate accepts the configured reporting threshold (for example the ₹10 lakh CTR figure) instead of the US $10,000 figure.
 - The five seeded accounts run end to end. ACC-9042 yields the structuring finding (4 deposits of $9,800 in 4 days).
 - Drafting p95 is under 3 minutes end to end, including queue wait, on both providers.
 - 0 fabricated transaction IDs, amounts or timestamps across the groundedness golden set.
@@ -78,13 +95,27 @@ Each MVP is shippable on its own and has exit criteria. The order is MVP-0, then
 - With retrieval on, 0 fabricated transaction IDs, amounts or timestamps across the groundedness golden set, including a set where the corpus is seeded with fabricated values.
 - Retrieval golden set meets the agreed recall@k, and no embedding call leaves the cluster (egress test).
 
+### MVP-N: Network intelligence (first add-on)
+
+**Goal:** find mule accounts and pass-through rings that single-account rules miss, starting with UPI and IMPS patterns.
+
+**Users:** Analyst, Senior Investigator, Compliance Officer.
+
+**Included:** account and counterparty graph built from ingested transactions (FR-NET-01); network typologies: fan-in, fan-out, rapid pass-through, circular flows, shared device or address attributes where the institution supplies them (FR-NET-02); a network view in the case with the evidence txn_ids (FR-NET-03); network findings feed the triage score and the grounded drafts (FR-NET-04).
+
+**Exit criteria:**
+- The synthetic mule-ring set is found with the agreed recall, and each network finding cites the txn_ids and timestamps of every edge it relies on.
+- A network finding in a draft passes the grounding gate like any other finding.
+- Graph build and network rules for one day of the MVP-1 sizing finish inside the batch window (NFR-03).
+- No network finding freezes, blocks or closes anything; it raises or enriches an alert for a human.
+
 ### MVP-2: KYC onboarding and periodic review
 
 **Goal:** screen new customers and keep existing customers screened as lists change.
 
 **Users:** KYC operations, Compliance Officer, Analyst.
 
-**Included:** onboarding intake with attribute-level screening; vendor-based document attestation (ADR-006); photo triage with a calibrated threshold; customer risk rating; periodic review schedules; re-screening when a list version changes; erasure with legal-hold check; optional adverse-media connector (off by default).
+**Included:** onboarding intake with attribute-level screening; vendor-based document attestation (ADR-006); photo triage with a calibrated threshold; customer risk rating; periodic review schedules; event-driven review (FR-KYC-09); re-screening when a list version changes; explainable screening-hit discounting (FR-SCR-06); erasure with legal-hold check; optional adverse-media connector (off by default).
 
 **Exit criteria:**
 - Each attribute (name with aliases, address, document context, photo) is screened on its own, with the same results as the prototype on its regression set.
@@ -98,7 +129,7 @@ Each MVP is shippable on its own and has exit criteria. The order is MVP-0, then
 
 **Users:** Compliance MI, Model Risk Validator, Platform Operator, tenant administrators.
 
-**Included:** regulatory export packages (FinCEN BSA XML and FIU-IND goAML, as files a human submits); MI dashboards and scheduled reports; rule backtesting; model and prompt registry with approvals and evaluation records; tenant isolation for several banks or business units; Jira and ServiceNow connectors (one-way ticket creation).
+**Included:** regulatory export packages (FIU-IND goAML first, then FinCEN BSA XML, as files a human submits); MI dashboards and scheduled reports; rule backtesting; model and prompt registry with approvals and evaluation records; tenant isolation for several banks or business units; Jira and ServiceNow connectors (one-way ticket creation).
 
 **Exit criteria:**
 - Export packages validate against the published schemas. The system never transmits them.
@@ -139,6 +170,7 @@ Status column is blank for this draft (the production build has not started). **
 | FR-SCR-03 | Analysts disposition each hit (false positive, true match, needs review) with a reason. Marking "true match" needs a second approver | Dispositions are audited; self-approval refused | 1 | new |
 | FR-SCR-04 | Re-screen existing customers and open cases when a list version changes; new hits raise alerts | Re-screening completes within 1 hour of a list load | 2 | new |
 | FR-SCR-05 | Adverse-media screening through an optional connector, off by default | Disabled by default; enabling it is an admin action with audit | 2 | new |
+| FR-SCR-06 | Explainable hit discounting: each screening hit shows the signals that matched or differed (token order, initials, phonetic key, country, date of birth where supplied) and suggests a disposition reason the analyst can accept or change | Every hit carries its signals; the suggested reason is never applied without an analyst action (test) | 2 | FR-03 |
 
 ### 5.4 Cases (FR-CASE)
 
@@ -164,7 +196,7 @@ Status column is blank for this draft (the production build has not started). **
 | FR-SAR-05 | `requires_compliance_hitl` is true on every draft and no API can set it false. Filing needs approval by a listed officer who is not the author | Filing without approval returns 403; the flag is enforced by a database check constraint | 1 | FR-06 |
 | FR-SAR-06 | Export a draft as PDF and JSON. Each export carries the AI label, prompt version, provider, model ID and HITL flag | Export contract test | 1 | FR-05 |
 | FR-SAR-07 | Record an internal filing decision: time, approver, version hash. The system never transmits a SAR | No outbound SAR transmission path exists (checked by egress test and code review) | 1 | FR-06 |
-| FR-SAR-08 | Generate regulatory export packages (FinCEN BSA XML, goAML) for a human to submit through the regulator's channel | Packages validate against the published schema; the system has no submission client | 3 | new |
+| FR-SAR-08 | Generate regulatory export packages (FIU-IND goAML first, then FinCEN BSA XML) for a human to submit through the regulator's channel | Packages validate against the published schema; the system has no submission client | 3 | new |
 | FR-SAR-09 | Retain SAR records and versions for the configured period. A legal hold blocks erasure | Erase during legal hold returns a reason and no data is changed | 1 | new |
 
 ### 5.6 KYC onboarding (FR-KYC)
@@ -179,12 +211,13 @@ Status column is blank for this draft (the production build has not started). **
 | FR-KYC-06 | Officer clears or escalates with a reason. Clearing a high-risk customer needs four-eyes | Self-approval refused | 2 | FR-11 |
 | FR-KYC-07 | Periodic review by risk rating (defaults: high 12 months, medium 24 months, low 36 months; configurable) | Due reviews appear in the queue on schedule | 2 | new |
 | FR-KYC-08 | Erasure request for a KYC record, checked against legal hold and retention; a blocked erasure returns the reason | Erasure clears record and derived screening data; audit keeps IDs only | 2 | NFR-07 |
+| FR-KYC-09 | Event-driven review: an alert, a screening hit after a list change, or a configured behaviour change moves the customer's next review forward, in addition to the calendar schedule | Each trigger type creates a due review with its reason; audited | 2 | new |
 
 ### 5.7 AI gateway and guardrails (FR-AI)
 
 | ID | Requirement | Acceptance check | MVP | Origin |
 | --- | --- | --- | --- | --- |
-| FR-AI-01 | Every model call goes through the AI gateway. Claude is primary. Fallback is a self-hosted model on timeout, 429, 5xx or open breaker. The result carries the provider used and the reason | Forced failure returns a labelled fallback answer | 1 | FR-07 |
+| FR-AI-01 | Every model call goes through the AI gateway. By default Claude (through an approved route) is primary and the self-hosted model is the fallback on timeout, 429, 5xx or open breaker. Per deployment, configuration can make the self-hosted model primary with no external model route at all (ADR-008). The result carries the provider used and the reason | Forced failure returns a labelled fallback answer; in self-hosted-primary mode the egress test shows no call to an external model host | 1 | FR-07 |
 | FR-AI-02 | Guardrails P01 to P24 run as registered in the guardrail registry. A registered guardrail with no test cannot be enabled | Registry test; startup refuses to enable an untested control | 0 | FR-13 |
 | FR-AI-03 | Prompts are versioned. The prompt version and model ID are stored on every draft | Draft record contains both fields | 1 | new |
 | FR-AI-04 | Token budget per tenant and per user per day. The gateway refuses over-budget calls with a clear status | Budget test; refusal audited | 1 | NFR-05 |
@@ -226,6 +259,7 @@ Status column is blank for this draft (the production build has not started). **
 | FR-ADM-03 | Tenant isolation: each bank or business unit is a tenant, enforced by row-level security | Cross-tenant test suite passes | 3 | new |
 | FR-ADM-04 | Create Jira or ServiceNow tickets from cases (one-way) | Ticket references the case ID, not narrative text | 3 | new |
 | FR-ADM-05 | Feature flags for staged rollout by tenant and role | Flag change audited | 0 | new |
+| FR-ADM-06 | Jurisdiction profile per deployment or tenant: currency and number format, reporting thresholds the grounding gate may cite, typology parameters, export format, retention defaults. India is the first profile, US the second | Switching profile changes thresholds and formats without code change; grounding test per profile; change needs four-eyes | 1 | FR-05 |
 
 ### 5.11 Guidance retrieval, RAG (FR-RAG)
 
@@ -243,6 +277,39 @@ Retrieval supplies wording and regulatory context only. Facts about transactions
 | FR-RAG-08 | Retrieval golden set (typology to expected passages) with recall@k reported; a with-and-without comparison on the seeded accounts shows no drop in groundedness | Evaluation report attached to the release record | 1 | new |
 | FR-RAG-09 | A retrieval-only guidance panel on the case shows relevant passages with citations. It generates no text | Panel shows source and version; no model call is made (test) | 1 | new |
 | FR-RAG-10 | Indexing prior SAR narratives or case notes (class C3) is not allowed before MVP-3. It needs masking before embedding, tenant row-level security, retention, and erasure that reaches the embeddings | Design review before any C3 indexing; erase test removes vectors | 3 | FR-SAR-09, FR-KYC-08 |
+
+### 5.12 Alert triage and closure (FR-TRI)
+
+The triage score orders work. It never closes, suppresses or files anything.
+
+| ID | Requirement | Acceptance check | MVP | Origin |
+| --- | --- | --- | --- | --- |
+| FR-TRI-01 | Alert intake adapter: accept alerts from external monitoring tools by file drop or REST in a published alert schema, with a mapping configuration per source; link each alert to the transactions behind it | A mapped sample file loads; an unmapped or broken file is rejected with field names and row numbers, never values; re-sending a batch does not duplicate alerts | 1 | new |
+| FR-TRI-02 | Triage score 0 to 100 per alert from an interpretable model (for example gradient-boosted trees) over alert, account, history, peer-group and prior-disposition features, with the top reason codes in plain language. The model runs locally; no LLM is used for scoring | Every score has reason codes; the model version is stored with each score; scoring an alert makes no external call (egress test) | 1 | new |
+| FR-TRI-03 | Closure-note drafting for alerts closed without a SAR, from verified findings and the analyst's disposition reason, with the same grounding gate, AI label and officer edit rules as SARs | 0 fabricated IDs, amounts or timestamps across the closure-note golden set; note cannot be finalised without an analyst action | 1 | FR-05 |
+| FR-TRI-04 | Entity 360 case summary: one page with the customer, accounts, linked parties, prior alerts and outcomes, KYC status and screening hits, each item linked to its source record | Every item on the page links to an existing record; no item without a source (test) | 1 | new |
+| FR-TRI-05 | QA sampling: a configurable random and risk-based sample of closed cases goes to a QA Reviewer with a checklist; the grounding gate pre-checks the note against the evidence; QA outcomes feed the metrics | Sample rate honoured over a seeded set; QA reviewer cannot change the case outcome | 1 | new |
+| FR-TRI-06 | Triage model governance: training data reference, feature list, validation results and approver stored per model version; a new version ranks a live queue only after Model Risk approval; drift in score distribution is reported | Unapproved version cannot be activated (test); drift report produced on the seeded data | 1 | new |
+
+### 5.13 Outcome metrics (FR-OUT)
+
+| ID | Requirement | Acceptance check | MVP | Origin |
+| --- | --- | --- | --- | --- |
+| FR-OUT-01 | Outcome dashboard: median and p90 time-to-close, alerts closed per analyst per day, backlog age, SAR conversion by triage band, QA pass rate, officer edit distance on drafts | Figures match the audit data on a sample | 1 | FR-RPT-01 (moved forward) |
+| FR-OUT-02 | Pilot comparison mode: tag cases as copilot or baseline and report the same metrics for each group | A/B report produced on the synthetic pilot set | 1 | new |
+| FR-OUT-03 | Metrics are computed from audit events and case records only, with no narrative text, and are exportable as CSV | Export contains no narrative or customer text (test) | 1 | new |
+| FR-OUT-04 | Synthetic data generator: reproducible (seeded) Indian and US datasets of customers, accounts, transactions and labelled alerts covering cash structuring, UPI mule rings, rapid pass-through and false-positive patterns, at sizes from the demo set up to the MVP-1 sizing | Same seed gives the same data; generator output passes the ingestion contract; no real identifiers (masking scan) | 1 | new |
+
+Note: results on synthetic data prove workflow, grounding and usability only. Triage accuracy and ROI are claimed only from a pilot on the institution's own data.
+
+### 5.14 Network intelligence (FR-NET)
+
+| ID | Requirement | Acceptance check | MVP | Origin |
+| --- | --- | --- | --- | --- |
+| FR-NET-01 | Build an account and counterparty graph from ingested transactions, incrementally per batch, scoped by tenant | Graph rebuild and incremental update give the same result on the seeded data | N | new |
+| FR-NET-02 | Network typologies as versioned rules: fan-in, fan-out, rapid pass-through (in and out within a configured window), circular flows, shared attributes supplied by the institution | Synthetic mule-ring set found at the agreed recall; rule version recorded on each finding | N | new |
+| FR-NET-03 | Network view in the case: the subgraph around the alerted account with the evidence txn_ids and timestamps on each edge, limited to accounts the user may see | Users see only nodes they are assigned to or masked placeholders (ReBAC test) | N | FR-14 |
+| FR-NET-04 | Network findings feed the triage features and the grounded drafts like any other finding | A draft citing a network finding passes the grounding gate; a fabricated edge fails it | N | FR-05 |
 
 ## 6. Non-functional requirements
 
@@ -263,7 +330,9 @@ Targets marked "proposed" are engineering proposals to confirm with the bank's o
 | NFR-11 | Maintainability | Module boundaries enforced by a build check; backend line coverage 85% or more on core modules; frontend 70% or more |
 | NFR-12 | Scalability | 50 concurrent investigators at MVP-1; 500 across tenants at MVP-3 |
 | NFR-13 | Cost control | Token budget per tenant and per case; cost dashboard by provider |
-| NFR-14 | Internationalisation | Timestamps stored in UTC and shown in the user's time zone; dates and amounts formatted by locale |
+| NFR-14 | Internationalisation | Timestamps stored in UTC and shown in the user's time zone; dates and amounts formatted by locale (INR with lakh and crore grouping for the India profile) |
+| NFR-15 | Portability | One release package (images, Helm chart, and a Compose variant for small single-node installs) installs in a customer VPC or data centre without code change, including an air-gapped mode with local models only |
+| NFR-16 | Triage performance | Scoring adds under 200 ms per alert in the request path and scores a batch of 100,000 alerts in under 15 minutes (proposed) |
 
 ## 7. Data requirements
 
@@ -280,12 +349,13 @@ Targets marked "proposed" are engineering proposals to confirm with the bank's o
 
 | Direction | System | Mechanism | MVP |
 | --- | --- | --- | --- |
+| In | Existing transaction monitoring and screening tools (alerts) | Alert file or REST in the published alert schema, with a mapping per source (FR-TRI-01) | 1 |
 | In | Transaction monitoring or core banking | Batch file (CSV or Parquet) via object store drop; REST event push | 1 |
 | In | Public guidance corpus | Files loaded by an admin job with source, licence and digest; embedded locally | 1 |
 | In | Sanctions and PEP lists | Vendor feed or uploaded file with checksum; a licensed provider is an open decision | 1 |
 | In | KYC document vendor | Signed webhook carrying attestation only | 2 |
 | In | Identity provider | OIDC (authorization code with PKCE) | 0 |
-| Out | Claude API (UST proxy or direct, per ADR-005/TECH_SPEC) | Via AI gateway only | 1 |
+| Out | Claude API (approved route per customer, ADR-008) | Via AI gateway only; absent in self-hosted-primary deployments | 1 |
 | Out | Self-hosted fallback model | Via AI gateway only | 1 |
 | Out | OpenTelemetry collector and SIEM | OTLP; no prompt text | 0 |
 | Out | Jira or ServiceNow | One-way ticket creation | 3 |
@@ -303,6 +373,8 @@ These are engineering interpretations, not legal advice. Compliance must confirm
 - **DPDP and GDPR:** data minimisation, masked mobile, erasure with legal-hold check, purpose limitation per tenant.
 - **EU AI Act:** AI label on every generated text; the decision stays with the officer.
 - **FinCEN and FIU-IND typologies:** structuring, smurfing, mule and round-tripping as the scoring vocabulary.
+- **India first (PMLA, FIU-IND, RBI):** reporting thresholds, STR and CTR formats (goAML) and record-keeping periods come from the India jurisdiction profile; Compliance confirms each value before use. Data stays in the customer's environment; the model route is chosen per customer (ADR-008).
+- **Triage model:** treated as a model under model-risk management from MVP-1: validation before use, reason codes, monitoring for drift. It orders work and never decides an outcome.
 - **Model risk (SR 11-7 style):** model and prompt inventory, validation before activation, ongoing monitoring (MVP-3).
 
 ## 11. Out of scope
@@ -314,6 +386,8 @@ These are engineering interpretations, not legal advice. Compliance must confirm
 - Free-form question answering over the corpus (a later option, after FR-RAG-08 results).
 - Indexing C3 data (prior SARs, case notes, adverse media) before MVP-3 (FR-RAG-10).
 - Real-time card authorisation decisions (this is an after-the-fact investigation product).
+- Automatic closure or suppression of alerts by the triage score.
+- Replacing the institution's transaction monitoring system (the Starter Rules pack is for institutions that have none).
 - A customer-facing portal.
 - Multi-region active-active (DR is active-passive at MVP-3; see `DEPLOYMENT.md`).
 
@@ -321,8 +395,12 @@ These are engineering interpretations, not legal advice. Compliance must confirm
 
 | Item | Where it is tracked |
 | --- | --- |
-| Deployment platform (cloud or on-premises) | ADR-005, decided before MVP-1 staging |
-| Job queue (Celery or arq) | ADR-004 |
+| Deployment platform | ADR-005: product packaging decided (portable package in the customer's environment); our own demo, CI and internal-pilot environment still open |
+| Model hosting per customer | ADR-008 (proposed); approved Claude routes for Indian customers to confirm with procurement and legal |
+| Triage training labels | Synthetic labels until the design partner; partner's masked dispositions inside their environment |
+| Design partner for the external pilot | Open; after the internal pilot |
+| India profile values (thresholds, STR/CTR fields, retention) | Open; needs Compliance |
+| Job queue | ADR-004 accepted 2026-12-18 (Celery on Redis with outbox) |
 | Identity provider product | Open; needs the bank's choice |
 | KYC document attestation vendor | Open; needs procurement |
 | Licensed sanctions and PEP list provider | Open; needs procurement |

@@ -1,6 +1,6 @@
 # ADR-005 platform evaluation (input to ADR-005)
 
-Status: working material for ADR-005, which stays **Open**. Prepared 2026-12-16 from ADR-005, `ARCHITECTURE.md` section 8, `DEPLOYMENT.md` sections 1, 6, 7, 8, 11 and `ROADMAP.md` section 5. This is not a recommendation. Each cell says what the option must prove.
+Status: working material for ADR-005. Product packaging was decided on 2026-12-18 (portable package); this evaluation now serves the still-open choice of our own demo, CI and internal-pilot environment, and the fit check for each customer install. Prepared 2026-12-16 from ADR-005, `ARCHITECTURE.md` section 8, `DEPLOYMENT.md` sections 1, 6, 7, 8, 11 and `ROADMAP.md` section 5. This is not a recommendation. Each cell says what the option must prove.
 
 Owner: to be named by the sponsor
 

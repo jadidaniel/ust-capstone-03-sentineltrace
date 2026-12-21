@@ -1,6 +1,6 @@
 # SentinelTrace Production Architecture
 
-Version 2.0 · 2026-12-16 · Companion to `PRD_v2.md`. Decisions are in `adr/`.
+Version 2.1 · 2026-12-18 (adds alert intake, triage, closure notes, outcome metrics, network intelligence, jurisdiction profiles, per-customer model hosting) · Companion to `PRD_v2.md` 2.2. Decisions are in `adr/`.
 
 Written for: engineering leads, security and platform reviewers.
 
@@ -12,6 +12,9 @@ Written for: engineering leads, security and platform reviewers.
 - **PostgreSQL** is the system of record. **Redis** holds rate limits, the breaker state and job coordination. An **object store** holds files and batch inputs. **DuckDB** is the analytics engine over Parquet files.
 - **One AI gateway** inside the backend. It is the only code path to a model. It runs the guardrails and the router.
 - **Audit** is a hash-chained, append-only table, exported to write-once storage.
+- **Installed by the customer:** the whole system ships as one portable package that runs in the customer's VPC or data centre, including an air-gapped mode (ADR-005). The model route is an install setting (ADR-008).
+- **Overlay first:** alerts usually arrive from the customer's own monitoring tool through the alert intake adapter. Our own detection rules are the optional Starter Rules pack.
+- **Local scoring:** the triage model and network rules run inside the backend with no model call; only drafting uses an LLM.
 
 The capstone's engine modules (`aml_engine.py`, `kyc_nlp.py`, `kyc_screening.py`, `kyc_cnn.py`, `kyc_image.py`, `llm_router.py`, `sar_schema.py`, `guardrails/`) move into this structure with their logic intact. The changes are in persistence, identity, job execution and the UI.
 
@@ -57,11 +60,11 @@ flowchart LR
   end
   subgraph Backend[Backend image: API process]
     BFF[BFF and REST API /api/v1]
-    MODS[Modules: identity, ingestion, detection, screening, cases, sar, kyc, admin, audit, reporting]
+    MODS[Modules: identity, ingestion, detection, triage, network, screening, cases, sar, kyc, admin, audit, reporting]
     GW[AI gateway: router and guardrails]
   end
   subgraph Workers[Backend image: worker process]
-    WK[Workers: ingestion, detection, screening, drafting, reports, retention]
+    WK[Workers: ingestion, detection, triage scoring, network build, screening, drafting, reports, retention]
   end
   Q[(Job queue)]
   PG[(PostgreSQL)]
@@ -71,9 +74,11 @@ flowchart LR
   IdP[(OIDC IdP)]
   SM[(Secrets manager)]
   OT[OTel collector]
-  CL[[Claude API]]
-  FB[[Fallback model]]
+  CL[[Claude API - absent in self-hosted mode]]
+  FB[[Self-hosted model]]
+  TM[[Customer monitoring tool]]
 
+  TM -->|alert file or REST| ING
   SPA -->|HTTPS, session cookie| ING --> BFF
   BFF --> MODS
   BFF <-->|auth code + PKCE| IdP
@@ -102,16 +107,20 @@ Each capstone module maps to one production module. The module is the unit of ow
 | Module | Responsibility | Capstone source (reused logic) | New in production |
 | --- | --- | --- | --- |
 | `identity` | OIDC login, sessions, role mapping, assignments | `demo_users.py`, mock token in `api.py` | OIDC, group mapping, session store |
-| `ingestion` | Batch and REST intake, schema contract, tokenization, quarantine | `aml_engine.py` loaders, `ledger_mirror.py` | Contract versions, idempotency, lineage |
-| `detection` | Typology rules, feature computation, alerts, dedupe | `aml_engine.py`, `aml-typology-check` skill rules | Rule versions, activation, backtest |
+| `ingestion` | Batch and REST intake of transactions **and external alerts**, schema contract, per-source alert mapping, tokenization, quarantine | `aml_engine.py` loaders, `ledger_mirror.py` | Alert schema and mappings (FR-TRI-01), contract versions, idempotency, lineage |
+| `detection` | Starter Rules pack: typology rules, feature computation, alerts, dedupe | `aml_engine.py`, `aml-typology-check` skill rules | Rule versions, activation, backtest |
+| `triage` | Triage features, scoring with reason codes, triage model registry and approval, drift report | none | New (FR-TRI-02, FR-TRI-06) |
+| `network` | Account and counterparty graph, network typologies, subgraph queries for the case view | none | New (MVP-N, FR-NET-01 to FR-NET-04) |
 | `screening` | List versions, fuzzy and phonetic matching, dispositions, re-screen | `aml_engine.screen_hits`, `kyc_nlp.py` | List versioning, dispositions, re-screen job |
-| `cases` | Queue, lifecycle, assignment, SLA, comments, attachments | `sar_assistant.py` state (in memory today) | Persistence, state machine, SLA |
-| `sar` | Drafting job, grounding, versions, approval, export, filing record | `agents/`, `sar_schema.py`, `guardrails/groundedness.py` | Async job, versions, export |
+| `cases` | Queue ordered by triage score, lifecycle, assignment, SLA, comments, attachments, entity 360, QA sampling | `sar_assistant.py` state (in memory today) | Persistence, state machine, SLA, entity 360 (FR-TRI-04), QA (FR-TRI-05) |
+| `sar` | Narrative drafting for **SARs and closure notes**: job, grounding, versions, approval, export, filing record | `agents/`, `sar_schema.py`, `guardrails/groundedness.py` | Async job, versions, export, closure-note template (FR-TRI-03), grounding per jurisdiction profile |
 | `kyc` | Onboarding intake, attribute screening, attestation, risk rating, reviews | `kyc_screening.py`, `kyc_cnn.py`, `kyc_image.py`, `countries.py` | Vendor attestation, CRR, schedules |
-| `ai_gateway` | Model routing, breaker, budgets, guardrails P01 to P24, labels | `llm_router.py`, `guardrails/` | Redis breaker, token budgets, prompt registry |
+| `ai_gateway` | Model routing (mode per install, ADR-008), breaker, budgets, guardrails P01 to P24, labels | `llm_router.py`, `guardrails/` | Redis breaker, token budgets, prompt registry, `MODEL_PRIMARY` mode |
 | `audit` | Events, hash chain, verification, export | `audit.py`, `hooks.py` | Tamper evidence, WORM export |
-| `admin` | Rules, lists, thresholds, retention, flags, users | none | New |
-| `reporting` | Dashboards, scheduled reports, regulatory packages | none | New (MVP-3) |
+| `admin` | Rules, lists, thresholds, retention, flags, users, jurisdiction profiles | none | New; jurisdiction profile (FR-ADM-06) |
+| `reporting` | Outcome metrics and pilot comparison (MVP-1); scheduled reports and regulatory packages (MVP-3) | none | New |
+
+The `triage` and `network` modules need new import-linter contracts when they are created (14 today).
 
 ### 4.1 Module rules (enforced in CI)
 
@@ -146,6 +155,24 @@ The raw card number is held only in the card vault, which is outside the applica
 ### 5.2 Ledger and analytics
 
 Detection reads a Parquet snapshot per batch, so a re-run of a batch is reproducible. The rule version and snapshot ID are stored on each finding (FR-DET-02, FR-ING-05).
+
+### 5.3 Triage scoring
+
+- Features are computed per alert from PostgreSQL (alert, account, prior alerts and dispositions) and from the DuckDB batch features (history, peer group, network degree once MVP-N is live).
+- The model is a gradient-boosted tree model loaded in-process from the object store, pinned by digest and by an approved `triage_model_version` row. Reason codes are the top feature contributions, mapped to plain-language templates.
+- Scores are written to `alert_score` with the model version; the queue sorts on them. Nothing reads a score to close, suppress or file anything (test).
+- Training runs offline (a job or a notebook in the customer's environment for the pilot), never on the request path, and writes a candidate version that Model Risk must approve.
+
+### 5.4 Network graph
+
+- No separate graph database. Edges (account to counterparty, amount, time, txn_id) live in PostgreSQL as an `edge` table scoped by tenant, built incrementally per batch.
+- Network typologies run in DuckDB over the batch snapshot plus recent edges (window queries for fan-in, fan-out, pass-through and cycles up to a configured length). Results are findings like any other, with every edge's txn_id and timestamp.
+- The case view asks the `network` service for a bounded subgraph (depth and node limits) filtered by the user's assignments; nodes the user may not see are masked placeholders.
+- If volumes outgrow this design, a graph engine is an ADR-level change; the service interface stays.
+
+### 5.5 Jurisdiction profiles
+
+A profile (India first, then US) holds currency and number format, reporting thresholds the grounding gate may cite, typology parameters, export format and retention defaults. It is versioned data in the `admin` module, activated with four-eyes, and read by `detection`, `sar` (grounding), `reporting` and the UI.
 
 ## 6. Key sequences
 
@@ -188,6 +215,35 @@ sequenceDiagram
   API->>DB: filing record, audit
 ```
 
+### 6.1a External alert to triage to closure note
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant TM as Customer monitoring tool
+  participant API as API / BFF
+  participant DB as PostgreSQL
+  participant Q as Job queue
+  participant T as Triage worker
+  participant A as Analyst (SPA)
+  participant W as Drafting worker
+  participant G as AI gateway
+
+  TM->>API: alert file or REST batch (mapped source, Idempotency-Key)
+  API->>DB: validate against alert schema, tokenize, store alerts + linked txns, audit
+  DB-->>Q: outbox: score alerts
+  Q->>T: score batch
+  T->>DB: alert_score + reason codes + model version
+  A->>API: GET /alerts (sorted by score, reasons shown)
+  A->>API: open case, review entity 360, choose disposition "no SAR"
+  A->>API: POST /cases/{id}/closure-notes (202)
+  Q->>W: drafting job (purpose closure_note)
+  W->>G: masked findings + disposition reason
+  G-->>W: note, grounded, labelled
+  A->>API: edit or accept note; close case with reason code
+  API->>DB: case closed, audit; QA sampler may pick it
+```
+
 ### 6.2 KYC onboarding
 
 ```mermaid
@@ -216,6 +272,8 @@ sequenceDiagram
 
 The breaker lives in Redis, so every replica sees the same state. It opens after N failures within a window, and it half-opens after a cool-down period with one probe request. While it is open, calls go straight to the fallback model. The answer carries `provider_label = ollama_fallback` today; the production label is `fallback` with the provider and reason in the record.
 
+In `MODEL_PRIMARY=self_hosted` installs (ADR-008) there is no Claude adapter configured and no model host on the egress allowlist; the breaker protects the self-hosted primary and can route to a second self-hosted replica.
+
 ## 7. Security architecture
 
 ### 7.1 Authentication and session
@@ -239,7 +297,7 @@ Each gateway call carries a short-lived token that names the user, the tenant, t
 
 - Only the ingress is reachable from outside the cluster.
 - Mutual TLS between services where the platform supports it; NetworkPolicies allow only the routes in `DEPLOYMENT.md`.
-- Outbound model traffic leaves through an egress proxy with an allowlist (P17). Model endpoints are the only allowed destinations.
+- Outbound model traffic leaves through an egress proxy with an allowlist (P17). Model endpoints are the only allowed destinations. In self-hosted and air-gapped installs the allowlist holds no model host.
 - The fallback model runs in the cluster and has no route to the internet.
 
 ### 7.5 Guardrail mapping (24 controls)
@@ -282,7 +340,7 @@ Controls keep the capstone numbering (P01 to P24, `app/guardrails/prd_registry.p
 
 ## 8. Platform-neutral service map
 
-The deployment platform is an open decision (ADR-005). The application depends only on the interfaces in the right-hand column, so any option in the table below fits.
+The product is installed in the customer's environment (ADR-005), so every option below must work with the same package. The application depends only on the interfaces in the second column.
 
 | Interface | Required capability | Azure option | AWS option | On-premises option |
 | --- | --- | --- | --- | --- |
@@ -294,8 +352,8 @@ The deployment platform is an open decision (ADR-005). The application depends o
 | Secrets | Mounted secrets, rotation | Key Vault (CSI driver) | Secrets Manager (CSI driver) | HashiCorp Vault |
 | Logs, metrics, traces | OTLP ingest; dashboards; alerts | Azure Monitor | CloudWatch or managed Prometheus | Prometheus, Grafana, Loki, Tempo |
 | Container registry | Signed images, scanning | ACR | ECR | Harbor |
-| Model endpoint (primary) | HTTPS to Claude via approved route | Direct API or Azure AI Foundry, per approval | Direct API or Bedrock, per approval | Direct API through the egress proxy |
-| Model endpoint (fallback) | In-cluster model server | vLLM or Ollama on GPU nodes | vLLM or Ollama on GPU nodes | vLLM or Ollama on GPU nodes |
+| Model endpoint (primary, `claude` mode) | HTTPS to Claude via approved route | Direct API or Azure AI Foundry, per approval | Direct API or Bedrock, per approval | Direct API through the egress proxy |
+| Model endpoint (fallback, or primary in `self_hosted` mode) | In-cluster model server | vLLM or Ollama on GPU nodes | vLLM or Ollama on GPU nodes | vLLM or Ollama on GPU nodes |
 | Egress control | Allowlist proxy | Azure Firewall or Squid | NAT plus Squid, or AWS Network Firewall | Squid or the corporate proxy |
 
 ## 9. Non-functional design decisions
@@ -316,6 +374,8 @@ The deployment platform is an open decision (ADR-005). The application depends o
 | 001 | Modular monolith with enforced boundaries | Accepted |
 | 002 | React + TypeScript SPA with the backend as BFF | Accepted |
 | 003 | PostgreSQL as system of record; DuckDB for analytics | Accepted |
-| 004 | Job queue: Celery on Redis, with a Postgres outbox | Proposed (default) |
-| 005 | Deployment platform | Open; decide before MVP-1 staging |
+| 004 | Job queue: Celery on Redis, with a Postgres outbox | Accepted (2026-12-18) |
+| 005 | Deployment platform | Partly decided: portable package in the customer's environment; our own environment open |
 | 006 | Identity document verified by a vendor attestation; no ID numbers stored | Accepted |
+| 007 | Guidance retrieval (RAG): local embeddings, pgvector, public corpus only | Proposed |
+| 008 | Model hosting chosen per customer | Proposed |
