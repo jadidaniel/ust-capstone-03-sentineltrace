@@ -19,7 +19,7 @@ import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.database import database_url, make_engine
 from app.core.session import SESSION_COOKIE, SessionCodec
 from app.core.settings import Settings, SettingsError
+from app.identity_wiring import attach_identity
 from app.kyc_wiring import attach_kyc
 from app.modules.ai_gateway.router import LLMRouter
 from app.modules.ai_gateway.service.embedding import SentenceTransformerEmbedder, require_pin
@@ -38,6 +39,7 @@ from app.modules.audit.service import AuditWriter
 from app.modules.cases.models import Case
 from app.modules.identity.models import ROLE_VALUES, AppUser
 from app.modules.identity.repository import IdentityRepository
+from app.modules.identity.schemas import OidcClient
 from app.modules.kyc.schemas import Principal as KycPrincipal
 from app.modules.kyc.service import StaticWatchlist
 from app.modules.kyc.service.screening import load_watchlist
@@ -163,7 +165,7 @@ def _session_codec(settings: Settings) -> SessionCodec | None:
         key = settings.secret("session_key").get_secret_value().encode("utf-8")
     except SettingsError:
         return None
-    return SessionCodec(key)
+    return SessionCodec(key, idle_timeout=timedelta(minutes=settings.session_idle_minutes))
 
 
 def _watchlist(path: Path | None) -> StaticWatchlist | None:
@@ -221,6 +223,7 @@ def compose(
     case_access: CaseAccess | None = None,
     watchlist: StaticWatchlist | None = None,
     guidance: GuidanceRetriever | None = None,
+    oidc: OidcClient | None = None,
 ) -> Composed:
     """Attach KYC and SAR to ``app``. Any argument overrides the default (tests, later modules)."""
     engine = engine if engine is not None else make_engine(database_url(settings))
@@ -230,6 +233,16 @@ def compose(
     resolver = SessionResolver(factory, codec) if codec is not None else None
     if resolver is None:
         log.warning("no session key configured: every request will be unauthenticated")
+
+    attach_identity(
+        app,
+        settings,
+        session_factory=factory,
+        codec=codec,
+        authenticate=lambda request: resolver.resolve(request) if resolver is not None else None,
+        audit_factory=AuditWriter,
+        oidc=oidc,
+    )
 
     def kyc_resolver(request: Request) -> KycPrincipal | None:
         return resolver.kyc_principal(request) if resolver is not None else None

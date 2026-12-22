@@ -1,24 +1,23 @@
 // Hand-written API client. HAND-WRITTEN: the typed client will be generated
 // from the backend OpenAPI document once it has stable schemas (TECH_SPEC 3).
 //
-// Demo session model: POST /auth/login (the existing FastAPI route) returns a
-// bearer token. The token is kept in module memory only: not in localStorage,
-// sessionStorage, a cookie or the URL. A page reload therefore ends the session
-// and the user signs in again. Every call sends it as an Authorization header.
-//
-// This is a demo wiring, not the target design. ADR-002 and PRD FR-SEC-01 call
-// for a BFF with an HttpOnly session cookie; that is still to be built.
+// Session model (ADR-002, FR-SEC-01, FR-SEC-06): the backend is the BFF. It runs the OIDC
+// sign-in and sets an HttpOnly, Secure, SameSite=Strict session cookie that this code can
+// neither read nor write, so no token exists in the browser. Every call is sent with the cookie
+// (credentials: 'same-origin'). State-changing calls also carry the CSRF token the session
+// endpoint returned, in the X-CSRF-Token header. The CSRF token is held in module memory only:
+// not in localStorage, sessionStorage, a cookie or the URL. A reload fetches it again from the
+// session endpoint, so a reload does not sign the user out.
 
 export const API_BASE = '/api/v1';
+export const CSRF_HEADER = 'X-CSRF-Token';
 
-let accessToken: string | null = null;
+const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
-export function setAccessToken(token: string | null): void {
-  accessToken = token;
-}
+let csrfToken: string | null = null;
 
-export function hasAccessToken(): boolean {
-  return accessToken !== null;
+export function setCsrfToken(token: string | null): void {
+  csrfToken = token;
 }
 
 /**
@@ -72,17 +71,13 @@ async function send(path: string, init: RequestInit, accept: string): Promise<Re
   const method = (init.method ?? 'GET').toUpperCase();
   const headers = new Headers(init.headers);
   headers.set('Accept', accept);
-  if (accessToken !== null) {
-    headers.set('Authorization', `Bearer ${accessToken}`);
-  }
-  if (accessToken === null && path !== '/auth/login') {
-    // Nothing to send: treat it as signed out without a network call.
-    throw new ApiError(401);
+  if (csrfToken !== null && UNSAFE_METHODS.has(method)) {
+    headers.set(CSRF_HEADER, csrfToken);
   }
 
   let response: Response;
   try {
-    response = await fetch(`${API_BASE}${path}`, { ...init, method, headers });
+    response = await fetch(`${API_BASE}${path}`, { ...init, method, headers, credentials: 'same-origin' });
   } catch {
     throw new ApiError(0);
   }
@@ -107,7 +102,7 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   }
 }
 
-/** GET a binary body (for example a PNG) with the same bearer header and error handling. */
+/** GET a binary body (for example a PNG) with the same cookie and error handling. */
 export async function apiBlob(path: string): Promise<Blob> {
   const response = await send(path, {}, 'image/*');
   try {

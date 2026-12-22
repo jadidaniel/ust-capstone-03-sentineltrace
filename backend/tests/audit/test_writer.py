@@ -24,6 +24,8 @@ EXPECTED_EVENT_TYPES = {
     "case.erased",
     "access.denied",
     "sign_in",
+    "sign_in_failed",
+    "sign_out",
     "admin.changed",
     "kyc.application_created",
     "kyc.attestation_recorded",

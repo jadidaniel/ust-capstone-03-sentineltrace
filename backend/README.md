@@ -105,7 +105,7 @@ Not verified: no collector has run. The `otel-collector` service in `docker-comp
 
 Audit events (FR-AUD-01, FR-AUD-02, FR-AUD-04) live in `app/modules/audit/`.
 
-- **Event types** are a closed list, `AuditEventType` in `app/modules/audit/schemas/`: `sar.draft_created`, `sar.version_created`, `sar.approved`, `sar.rejected`, `sar.filed`, `case.created`, `case.transitioned`, `case.erased`, `access.denied`, `sign_in`, `admin.changed`. The writer refuses any other value, and the refusal does not echo it.
+- **Event types** are a closed list, `AuditEventType` in `app/modules/audit/schemas/`: `sar.draft_created`, `sar.version_created`, `sar.approved`, `sar.rejected`, `sar.filed`, `case.created`, `case.transitioned`, `case.erased`, `access.denied`, `sign_in`, `sign_in_failed`, `sign_out`, `admin.changed`. The writer refuses any other value, and the refusal does not echo it.
 - **Payload refs** carry IDs only, as `<kind>:<uuid>` (for example `sar_version:<uuid>`). Free text, card-shaped values and identifiers such as `txn:TXN-0001` are refused. Schema v1 stores one ref per event, so more than one is refused.
 - **Writing** goes through `AuditWriter(session).record(...)`. The row is written in the caller's transaction and the hash links to the previous event of the same tenant. The SAR and case services receive an `AuditRecorder` as a required argument; they import only `app/modules/audit/schemas/`, never the audit service or repository.
 - **Fail closed:** if the audit write raises, the exception propagates and the caller must not commit. The SAR or case change then rolls back with it.

@@ -25,6 +25,8 @@ class AuditEventType(StrEnum):
     CASE_ERASED = "case.erased"
     ACCESS_DENIED = "access.denied"
     SIGN_IN = "sign_in"
+    SIGN_IN_FAILED = "sign_in_failed"
+    SIGN_OUT = "sign_out"
     ADMIN_CHANGED = "admin.changed"
     KYC_APPLICATION_CREATED = "kyc.application_created"
     KYC_ATTESTATION_RECORDED = "kyc.attestation_recorded"
