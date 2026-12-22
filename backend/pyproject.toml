@@ -20,6 +20,8 @@ dependencies = [
     "pandas==3.1.2",
     "duckdb==2.0.1",
     "PyJWT==2.15.1",
+    # RS/PS/ES ID token signatures (OIDC sign-in); PyJWT needs it for the asymmetric algorithms
+    "cryptography==51.0.1",
     "python-multipart==0.0.34",
     "Pillow==13.0.0",
     "RapidFuzz==3.14.7",

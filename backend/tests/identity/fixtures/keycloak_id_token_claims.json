@@ -1,0 +1,18 @@
+{
+  "exp": 0,
+  "iat": 0,
+  "auth_time": 0,
+  "jti": "onrtac:00000000-0000-4000-8000-000000000002",
+  "iss": "http://localhost:8080/realms/sentineltrace-dev",
+  "aud": "sentineltrace-bff",
+  "sub": "00000000-0000-4000-8000-0000000000a1",
+  "typ": "ID",
+  "azp": "sentineltrace-bff",
+  "nonce": "<replaced-by-the-test>",
+  "sid": "00000000-0000-4000-8000-000000000001",
+  "at_hash": "synthetic",
+  "acr": "1",
+  "email_verified": false,
+  "preferred_username": "dev-officer",
+  "roles": ["officer", "default-roles-sentineltrace-dev"]
+}

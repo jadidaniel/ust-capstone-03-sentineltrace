@@ -35,6 +35,6 @@ describe('side navigation shows only the items the role may see', () => {
     stubSession({ kind: 'signedIn', roles: ['Compliance Officer'] });
     renderApp('/alerts');
 
-    expect(await screen.findByText(/Signed in as: Test User \(Compliance Officer\)/)).toBeInTheDocument();
+    expect(await screen.findByText(/Signed in as: Compliance Officer/)).toBeInTheDocument();
   });
 });

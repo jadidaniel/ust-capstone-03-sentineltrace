@@ -1,5 +1,5 @@
 // Typed calls to the production SAR routes. Paths are relative to API_BASE (/api/v1).
-// Writes go through apiRequest so the bearer token is added the same way on every screen.
+// Writes go through apiRequest so the CSRF header is added the same way on every screen.
 import { apiRequest } from '../../api/client';
 import type { SarDraft, SarExport, SarJob, SarVersion } from './types';
 

@@ -1,41 +1,16 @@
-import { Alert, Box, Button, TextField, Typography } from '@mui/material';
-import { useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
-import { useState, type FormEvent } from 'react';
-import { ApiError } from '../api/client';
-import { SESSION_QUERY_KEY, setSession, signIn } from '../api/session';
-import { errorText } from '../components/Notice';
+import { Alert, Box, Button, Typography } from '@mui/material';
+import { useSearch } from '@tanstack/react-router';
+import { startSignIn } from '../api/session';
 import { usePageTitle } from '../components/usePageTitle';
 import { tokens } from '../theme/tokens';
 
-// Demo sign-in: the user name and password go to the existing POST /auth/login.
-// The role comes back from the API; the browser never chooses it.
+// Sign-in goes through the organisation's identity provider (OIDC, handled by the backend as
+// the BFF). This page holds no password field and no token: the button leaves for the backend,
+// which redirects to the provider and, on success, sets the session cookie and returns here.
 export function LoginPage() {
   usePageTitle('Sign in');
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function onSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setPending(true);
-    setError(null);
-    try {
-      const session = await signIn(username.trim(), password);
-      setSession(session);
-      queryClient.setQueryData(SESSION_QUERY_KEY, session);
-      setPassword('');
-      await navigate({ to: '/alerts' });
-    } catch (caught) {
-      // The API's own reason only (for example, a wrong password). Never a field value.
-      setError(caught instanceof ApiError && caught.status === 401 ? 'Incorrect user name or password.' : errorText(caught));
-    } finally {
-      setPending(false);
-    }
-  }
+  const search = useSearch({ strict: false }) as { error?: unknown };
+  const failed = search.error === 'signin_failed';
 
   return (
     <Box>
@@ -49,38 +24,16 @@ export function LoginPage() {
           Sign in to SentinelTrace
         </Typography>
         <Typography sx={{ mt: 2 }} color="text.secondary">
-          Demo sign-in with a user name and password. The session ends when the page is reloaded.
+          You sign in with your organisation account. Sessions end after a period of inactivity and after eight hours.
         </Typography>
-        {error && (
+        {failed && (
           <Alert severity="error" sx={{ mt: 2 }}>
-            {error}
+            Sign-in did not complete. Try again, or contact your administrator if it keeps failing.
           </Alert>
         )}
-        <Box component="form" onSubmit={(event) => void onSubmit(event)} noValidate sx={{ mt: 3 }}>
-          <TextField
-            label="User name"
-            name="username"
-            autoComplete="username"
-            fullWidth
-            required
-            value={username}
-            onChange={(event) => setUsername(event.target.value)}
-          />
-          <TextField
-            label="Password"
-            name="password"
-            type="password"
-            autoComplete="current-password"
-            fullWidth
-            required
-            sx={{ mt: 2 }}
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-          />
-          <Button type="submit" variant="contained" disabled={pending || !username || !password} sx={{ mt: 3 }}>
-            {pending ? 'Signing in...' : 'Sign in'}
-          </Button>
-        </Box>
+        <Button variant="contained" sx={{ mt: 3 }} onClick={() => startSignIn()}>
+          Sign in
+        </Button>
       </Box>
     </Box>
   );

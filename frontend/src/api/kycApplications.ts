@@ -82,7 +82,7 @@ export const kycApplications = {
     return apiRequest<KycList>(`/onboarding${query ? `?${query}` : ''}`);
   },
   meta: () => apiRequest<KycMeta>('/onboarding/meta'),
-  /** The watchlist reference photo (PNG) for one entity; needs the bearer token, so it is fetched as a Blob. */
+  /** The watchlist reference photo (PNG) for one entity; needs the session cookie, so it is fetched as a Blob. */
   watchlistPhoto: (entityId: string) => apiBlob(`/onboarding/watchlist-photo/${encodeURIComponent(entityId)}`),
   screen: (fields: KycFields, photo: File | null) => {
     const body = new FormData();
